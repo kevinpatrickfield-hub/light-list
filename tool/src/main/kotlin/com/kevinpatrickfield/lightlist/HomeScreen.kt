@@ -101,7 +101,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.9"
+private const val APP_VERSION = "0.10"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -131,8 +131,8 @@ private fun waveAt(front: Float, i: Int): Float {
 private val DOT = 18.dp
 private val DOT_STEP = 33.dp
 
-/** where the row of days sits while the list is showing: the centre of its dots, from the top */
-private val TOP_ROW = 32.dp
+/** the row of days sits at the bottom, above the "?" and the name, and never moves: the centre of its dots, from the bottom */
+private val BOTTOM_ROW = 72.dp
 
 @InitialScreen
 class HomeScreen(sealedActivity: SealedLightActivity) :
@@ -282,9 +282,11 @@ private val STONE_W = 100.dp
 /** the stone's height, from its width */
 private val STONE_H = STONE_W * 950f / 700f
 
-/** the stone sits in the middle of the screen; before a journey, the days fade in beneath it */
-private fun stoneY(mid: Dp) = mid
-private fun restY(mid: Dp) = stoneY(mid) + STONE_H / 2 + 44.dp
+/** the stone sits in the middle of the space above the row of days */
+private fun stoneY(height: Dp) = (height - BOTTOM_ROW) / 2
+
+/** places the row of days at the bottom */
+private fun Modifier.atDaysRow() = this.offset(y = -(BOTTOM_ROW - (DOT + 4.dp) / 2))
 
 /**
  * The stone, drawn in one thin white line. Its window is white on a complete day ([windowWhite]) and grey otherwise;
@@ -329,7 +331,6 @@ private fun BeginView(vm: ListViewModel, version: Int) {
     val wave = remember { Animatable(0f) }
     val first = remember { Animatable(0f) }
     val stoneOut = remember { Animatable(1f) }
-    val rise = remember { Animatable(0f) }
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     BoxWithConstraints(
@@ -346,16 +347,14 @@ private fun BeginView(vm: ListViewModel, version: Int) {
                             starting = true
                             // runs on its own, so letting go doesn't stop it
                             scope.launch {
-                                // the 10 days fade in beneath the stone, a slow wave from day 1, while the ring stays bold;
-                                // day 1 opens white and the ring fades; then the days rise to the top. The stone stays:
-                                // it is where each day begins (a tap on it opens the writing)
+                                // the 10 days fade in along the bottom, a slow wave from day 1, while the ring stays bold;
+                                // day 1 opens white and the ring fades. Nothing moves: the stone stays where it is, as
+                                // each day begins there (a tap on it opens the writing), and the days stay at the bottom
                                 wave.animateTo(DAYS + WAVE - 1f, tween(3400, easing = LinearEasing))
                                 delay(200)
                                 launch { ringOut.animateTo(0f, tween(1400)) }
                                 first.animateTo(1f, tween(900))
-                                delay(900)
-                                delay(300)
-                                rise.animateTo(1f, tween(1700, easing = FastOutSlowInEasing))
+                                delay(1200)
                                 vm.beginJourney()
                             }
                         }
@@ -366,8 +365,6 @@ private fun BeginView(vm: ListViewModel, version: Int) {
                 )
             },
     ) {
-        val mid = maxHeight / 2
-        val cy = restY(mid) + (TOP_ROW - restY(mid)) * rise.value
         if (stoneOut.value > 0f) {
             Stone(
                 windowWhite = false,
@@ -375,7 +372,7 @@ private fun BeginView(vm: ListViewModel, version: Int) {
                 holdAlpha = if (starting) ringOut.value else 1f,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = stoneY(mid) - STONE_H / 2)
+                    .offset(y = stoneY(maxHeight) - STONE_H / 2)
                     .alpha(stoneOut.value),
             )
         }
@@ -386,14 +383,14 @@ private fun BeginView(vm: ListViewModel, version: Int) {
                 alphas = List(DAYS) { waveAt(wave.value, it) },
                 whiteFirst = first.value,
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = cy - (DOT + 4.dp) / 2),
+                    .align(Alignment.BottomCenter)
+                    .atDaysRow(),
             )
         }
     }
 }
 
-/* ---------------- the day: the days along the top; the stone, or today's 5 things ---------------- */
+/* ---------------- the day: the stone, or today's 5 things, above the row of days ---------------- */
 
 @Composable
 private fun DayView(vm: ListViewModel, version: Int) {
@@ -444,20 +441,19 @@ private fun DayView(vm: ListViewModel, version: Int) {
             .fillMaxSize()
             .then(if (running != null) Modifier.keepScreenOn() else Modifier),
     ) {
-        val mid = maxHeight / 2
         DaysRow(
             complete = List(DAYS) { j.completeAt(it) },
             today = today,
             todayFill = todayFill.value,
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .offset(y = TOP_ROW - (DOT + 4.dp) / 2),
+                .align(Alignment.BottomCenter)
+                .atDaysRow(),
         )
         if (stoneAlpha > 0f) {
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = stoneY(mid) - STONE_H / 2 - 12.dp)
+                    .offset(y = stoneY(maxHeight) - STONE_H / 2 - 12.dp)
                     .alpha(stoneAlpha)
                     .lightClickable(enabled = empty && !complete) { vm.edit(0) }
                     .padding(12.dp),
@@ -470,7 +466,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 54.dp, start = 14.dp, end = 14.dp)
+                    .padding(top = 12.dp, start = 14.dp, end = 14.dp)
                     .alpha(listAlpha),
             ) {
                 list.forEachIndexed { i, item ->
@@ -492,7 +488,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
                 text = "short timers",
                 variant = LightTextVariant.Micro,
                 lighten = true,
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 14.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
             )
         }
     }
