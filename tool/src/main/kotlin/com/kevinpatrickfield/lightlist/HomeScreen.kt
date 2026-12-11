@@ -5,6 +5,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -97,7 +98,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.3"
+private const val APP_VERSION = "0.4"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -182,6 +183,31 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                         contentAlignment = Alignment.Center,
                     ) {
                         LightText(text = "?", variant = LightTextVariant.Heading, color = if (fresh) LightThemeTokens.colors.content else infoGrey())
+                    }
+                }
+                // the name, bottom right, across from the "?": on the screens with the stone, so light-list is
+                // never mistaken for referent. A tap hides it; a tap on the same corner brings it back.
+                val stoneShown = !j.closed && (j.start == null || j.completeToday())
+                if (stoneShown) {
+                    val nameAlpha by animateFloatAsState(
+                        targetValue = if (j.nameHidden) 0f else 1f,
+                        animationSpec = tween(900),
+                        label = "name",
+                    )
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 2.dp, end = 4.dp)
+                            .lightClickable(hapticsEnabled = false) { viewModel.toggleName() }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        LightText(
+                            text = "light-list",
+                            variant = LightTextVariant.Detail,
+                            color = infoGrey(),
+                            modifier = Modifier.alpha(nameAlpha),
+                        )
                     }
                 }
                 val e = editing

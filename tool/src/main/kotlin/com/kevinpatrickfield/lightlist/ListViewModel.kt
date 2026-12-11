@@ -78,6 +78,12 @@ class ListViewModel(
         changed()
     }
 
+    /** a tap on the bottom-right corner hides the name, or brings it back */
+    fun toggleName() {
+        journal.nameHidden = !journal.nameHidden
+        changed()
+    }
+
     /* ---------------- the opening ---------------- */
 
     fun beginJourney() {

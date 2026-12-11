@@ -27,6 +27,8 @@ class Journal(
     /** the "?" pages have been opened and closed at least once; until then, nothing else responds */
     var seenHow: Boolean = false,
     var run: Run? = null,
+    /** the name in the bottom-right corner was tapped away (a tap on the corner brings it back) */
+    var nameHidden: Boolean = false,
 ) {
     fun today(): LocalDate = LocalDate.now().plusDays(dayOffset.toLong())
 
@@ -70,6 +72,7 @@ class Journal(
         number = 1
         dayOffset = 0
         seenHow = false
+        nameHidden = false
     }
 
     fun toJson(): String {
@@ -79,6 +82,7 @@ class Journal(
         o.put("number", number)
         o.put("dayOffset", dayOffset)
         o.put("seenHow", seenHow)
+        o.put("nameHidden", nameHidden)
         run?.let { o.put("run", JSONObject().put("d", it.date.toString()).put("i", it.index).put("t", it.startMs)) }
         val l = JSONObject()
         lists.forEach { (d, list) ->
@@ -99,6 +103,7 @@ class Journal(
                 number = o.optInt("number", 1),
                 dayOffset = o.optInt("dayOffset", 0),
                 seenHow = o.optBoolean("seenHow", false),
+                nameHidden = o.optBoolean("nameHidden", false),
                 run = o.optJSONObject("run")?.let { Run(LocalDate.parse(it.getString("d")), it.getInt("i"), it.getLong("t")) },
             )
             o.optJSONObject("lists")?.let { l ->
