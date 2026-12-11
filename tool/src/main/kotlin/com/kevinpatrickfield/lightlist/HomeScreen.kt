@@ -670,10 +670,6 @@ private fun WriteView(vm: ListViewModel, vib: LightVibrator, index: Int) {
 
 /* ---------------- how it works ---------------- */
 
-/** ten, written out, for the report's heading */
-private fun daysWord(n: Int) = listOf("", "One day", "Two days", "Three days", "Four days", "Five days", "Six days", "Seven days",
-    "Eight days", "Nine days", "Ten days", "Eleven days", "Twelve days", "Thirteen days", "Fourteen days").getOrElse(n) { "$n days" }
-
 @Composable
 private fun HowView(vm: ListViewModel) {
     val c = LightThemeTokens.colors
@@ -815,9 +811,6 @@ private fun ReviewView(vm: ListViewModel, version: Int) {
     val j = vm.journal
     val c = LightThemeTokens.colors
     val start = j.start ?: return
-    val end = start.plusDays((DAYS - 1).toLong())
-    val done = (0 until DAYS).sumOf { j.doneCount(it) }
-    val days = (0 until DAYS).count { j.completeAt(it) }
     val hold = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
@@ -826,16 +819,9 @@ private fun ReviewView(vm: ListViewModel, version: Int) {
             .fillMaxSize()
             .padding(horizontal = 20.dp),
     ) {
-        item {
-            Column(Modifier.padding(top = 24.dp, bottom = 16.dp)) {
-                LightText(text = "journey " + j.number.toString().padStart(2, '0'), variant = LightTextVariant.Detail, lighten = true)
-                LightText(text = daysWord(DAYS), variant = LightTextVariant.Heading)
-                LightText(text = "${start.format(dateFmt)} – ${end.format(dateFmt)}", variant = LightTextVariant.Detail, lighten = true)
-            }
-        }
         // every thing of every day: one column a day, filled where it was done
         item {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
                 Canvas(Modifier.width(22.dp * DAYS).height(22.dp * THINGS)) {
                     val cell = size.width / DAYS
                     val r = cell * 0.3f
@@ -851,23 +837,11 @@ private fun ReviewView(vm: ListViewModel, version: Int) {
                 }
             }
         }
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceAround,
-            ) {
-                listOf("$done" to "of ${DAYS * THINGS} begun", "$days" to "of $DAYS days complete").forEach { (v, l) ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        LightText(text = v, variant = LightTextVariant.Subheading)
-                        LightText(text = l, variant = LightTextVariant.Fine, lighten = true)
-                    }
-                }
-            }
-        }
-        // each day's list: its day and date in small grey, the things beneath, white where done
+        // below the dots, the master list: every thing that was done, under its day and date in small grey (no times:
+        // a thing may have taken more or less than 5 minutes). It scrolls.
         for (d in 0 until DAYS) {
             val date = start.plusDays(d.toLong())
-            val list = j.lists[date]?.filter { it.text.isNotBlank() } ?: continue
+            val list = j.lists[date]?.filter { it.text.isNotBlank() && it.done } ?: continue
             if (list.isEmpty()) continue
             item {
                 Column(Modifier.fillMaxWidth().padding(top = 16.dp)) {
@@ -876,7 +850,6 @@ private fun ReviewView(vm: ListViewModel, version: Int) {
                         LightText(
                             text = t.text,
                             variant = LightTextVariant.Paragraph,
-                            color = if (t.done) null else infoGrey(),
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
