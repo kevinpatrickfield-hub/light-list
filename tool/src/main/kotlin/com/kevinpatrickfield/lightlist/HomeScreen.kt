@@ -98,7 +98,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.6"
+private const val APP_VERSION = "0.7"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -472,7 +472,8 @@ private fun DayView(vm: ListViewModel, version: Int) {
                     ItemRow(
                         vm = vm,
                         i = i,
-                        item = item,
+                        text = item.text,
+                        done = item.done,
                         written = written,
                         running = running,
                         caret = if (i == firstEmpty) caret else -1f,
@@ -493,7 +494,9 @@ private fun DayView(vm: ListViewModel, version: Int) {
 }
 
 @Composable
-private fun ItemRow(vm: ListViewModel, i: Int, item: Item, written: Boolean, running: Int?, caret: Float, spin: Float) {
+// the line's words and check are passed as plain values, not as the Item itself: the Item is changed in place, so
+// Compose would see the same object and skip redrawing the row (the v0.6 bug where written lines didn't appear)
+private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, written: Boolean, running: Int?, caret: Float, spin: Float) {
     val c = LightThemeTokens.colors
     val grey = c.contentSecondary
     Row(
@@ -512,7 +515,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, item: Item, written: Boolean, run
         ) {
             Canvas(Modifier.size(20.dp)) {
                 val stroke = 1.5.dp.toPx()
-                if (item.done) {
+                if (done) {
                     drawRoundRect(c.content, cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
                     val p = Path().apply {
                         moveTo(size.width * 0.25f, size.height * 0.52f)
@@ -540,11 +543,11 @@ private fun ItemRow(vm: ListViewModel, i: Int, item: Item, written: Boolean, run
                 .padding(start = 4.dp, end = 8.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
-            if (item.text.isNotBlank()) {
+            if (text.isNotBlank()) {
                 LightText(
-                    text = item.text,
+                    text = text,
                     variant = LightTextVariant.Paragraph,
-                    color = if (item.done) infoGrey() else null,
+                    color = if (done) infoGrey() else null,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -567,7 +570,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, item: Item, written: Boolean, run
         Box(
             Modifier
                 .size(44.dp)
-                .lightClickable(enabled = written && !item.done) { vm.tapTimer(i) },
+                .lightClickable(enabled = written && !done) { vm.tapTimer(i) },
             contentAlignment = Alignment.Center,
         ) {
             if (written) {
@@ -587,7 +590,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, item: Item, written: Boolean, run
                                 style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
                             )
                         }
-                        item.done -> drawCircle(grey.copy(alpha = 0.4f), r, style = Stroke(stroke))
+                        done -> drawCircle(grey.copy(alpha = 0.4f), r, style = Stroke(stroke))
                         else -> drawCircle(grey, r, style = Stroke(stroke))
                     }
                 }
