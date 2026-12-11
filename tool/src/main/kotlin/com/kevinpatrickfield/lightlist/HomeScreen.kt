@@ -1,0 +1,902 @@
+package com.kevinpatrickfield.lightlist
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.keepScreenOn
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.thelightphone.lp3Keyboard.ui.KeyboardOptions
+import com.thelightphone.lp3Keyboard.ui.LayoutOptions
+import com.thelightphone.lp3Keyboard.ui.viewmodel.EnQwertyLp3KeyboardViewModel
+import com.thelightphone.lp3Keyboard.ui.viewmodel.Lp3KeyboardViewModel
+import com.thelightphone.lp3Keyboard.ui.viewmodel.TextFieldKeyboardCallback
+import com.thelightphone.lp3Keyboard.ui.viewmodel.defaultEmojis
+import com.thelightphone.sdk.InitialScreen
+import com.thelightphone.sdk.LightScreen
+import com.thelightphone.sdk.LightVibrator
+import com.thelightphone.sdk.SealedLightActivity
+import com.thelightphone.sdk.ui.LightBarButton
+import com.thelightphone.sdk.ui.LightBottomBar
+import com.thelightphone.sdk.ui.LightIcons
+import com.thelightphone.sdk.ui.LightText
+import com.thelightphone.sdk.ui.LightTextVariant
+import com.thelightphone.sdk.ui.LightTheme
+import com.thelightphone.sdk.ui.LightThemeController
+import com.thelightphone.sdk.ui.LightThemeTokens
+import com.thelightphone.sdk.ui.LightTopBar
+import com.thelightphone.sdk.ui.LightTopBarCenter
+import com.thelightphone.sdk.ui.designVerticalPxToSp
+import com.thelightphone.sdk.ui.gridUnitsAsDp
+import com.thelightphone.sdk.ui.keyboard.LightEmbeddedLp3Keyboard
+import com.thelightphone.sdk.ui.lightClickable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.time.format.DateTimeFormatter
+
+/** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
+private const val APP_VERSION = "0.1"
+
+/** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
+private const val BEGIN_HOLD_MS = 6000
+
+/** the hold that begins another journey from the report */
+private const val AGAIN_HOLD_MS = 3000
+
+/** the hidden test menu opens by holding the "?" this long */
+private const val TEST_HOLD_MS = 15_000L
+
+/** how many dots wide the opening's wave of light is */
+private const val WAVE = 3.2f
+
+/** a dot's place in the wave: 0 before it arrives, 1 once it has, eased in between */
+private fun waveAt(front: Float, i: Int): Float {
+    val x = ((front - i) / WAVE).coerceIn(0f, 1f)
+    return x * x * (3f - 2f * x)
+}
+
+/** the day dots: their size and the space between their centres */
+private val DOT = 15.dp
+private val DOT_STEP = 31.dp
+
+/** where the row of days sits while the list is showing: the centre of its dots, from the top */
+private val TOP_ROW = 30.dp
+
+@InitialScreen
+class HomeScreen(sealedActivity: SealedLightActivity) :
+    LightScreen<Unit, ListViewModel>(sealedActivity) {
+
+    private val vib = sealedActivity.vibrator
+
+    override val viewModelClass: Class<ListViewModel>
+        get() = ListViewModel::class.java
+
+    override fun createViewModel(): ListViewModel =
+        ListViewModel(File(lightContext.filesDir, "light-list.json"), vib)
+
+    @Composable
+    override fun Content() {
+        val themeColors by LightThemeController.colors.collectAsState()
+        val version by viewModel.version.collectAsState()
+        val editing by viewModel.editing.collectAsState()
+        val testMenu by viewModel.testMenu.collectAsState()
+        val howTo by viewModel.howTo.collectAsState()
+        val j = viewModel.journal
+
+        LightTheme(colors = themeColors) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(LightThemeTokens.colors.background)
+            ) {
+                when {
+                    j.closed -> ReviewView(viewModel, version)
+                    j.start == null -> BeginView(viewModel, version)
+                    else -> DayView(viewModel, version)
+                }
+                if (!j.closed) {
+                    // how it works: a plain question mark in the bottom-left corner; white until the pages have been seen once
+                    val fresh = j.start == null && !j.seenHow
+                    // a tap opens the pages; holding it for 15 seconds opens the test menu
+                    val qScope = rememberCoroutineScope()
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(bottom = 2.dp, start = 4.dp)
+                            .pointerInput(Unit) {
+                                detectTapGestures(onPress = {
+                                    var opened = false
+                                    val job = qScope.launch {
+                                        delay(TEST_HOLD_MS)
+                                        opened = true
+                                        viewModel.openTestMenu()
+                                    }
+                                    val up = tryAwaitRelease()
+                                    job.cancel()
+                                    if (up && !opened) viewModel.openHowTo()
+                                })
+                            }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        LightText(text = "?", variant = LightTextVariant.Heading, color = if (fresh) LightThemeTokens.colors.content else infoGrey())
+                    }
+                }
+                val e = editing
+                if (e != null) key(e) { WriteView(viewModel, vib, e) }
+                if (howTo) HowView(viewModel)
+                if (testMenu) TestMenu(viewModel, version)
+            }
+        }
+    }
+}
+
+/* ---------------- the row of days ---------------- */
+
+/**
+ * The days of the journey in one row. A complete day is a white dot; any other day is an open grey
+ * circle, and today's circle is white. [alphas] fades each dot (the opening's wave); [todayFill] grows
+ * today's white in when its fifth thing is done; [whiteFirst] turns day 1's outline white.
+ */
+@Composable
+private fun DaysRow(
+    complete: List<Boolean>,
+    today: Int,
+    modifier: Modifier = Modifier,
+    alphas: List<Float>? = null,
+    todayFill: Float = 1f,
+    whiteFirst: Float = 0f,
+) {
+    val c = LightThemeTokens.colors
+    val grey = c.contentSecondary
+    Canvas(modifier.width(DOT_STEP * (DAYS - 1) + DOT + 4.dp).height(DOT + 4.dp)) {
+        val step = DOT_STEP.toPx()
+        val r = DOT.toPx() / 2
+        val stroke = 1.5.dp.toPx()
+        val x0 = size.width / 2 - step * (DAYS - 1) / 2
+        val y = size.height / 2
+        for (i in 0 until DAYS) {
+            val a = alphas?.getOrNull(i) ?: 1f
+            if (a <= 0f) continue
+            val o = Offset(x0 + step * i, y)
+            if (i == today) {
+                drawCircle(c.content.copy(alpha = a), r - stroke / 2, o, style = Stroke(stroke))
+                if (complete[i] && todayFill > 0f) drawCircle(c.content.copy(alpha = a), r * todayFill, o)
+            } else if (complete[i]) {
+                drawCircle(c.content.copy(alpha = a), r, o)
+            } else {
+                drawCircle(grey.copy(alpha = a), r - stroke / 2, o, style = Stroke(stroke))
+                if (i == 0 && whiteFirst > 0f) drawCircle(c.content.copy(alpha = a * whiteFirst), r - stroke / 2, o, style = Stroke(stroke))
+            }
+        }
+    }
+}
+
+/* ---------------- the opening: hold the one circle to begin a journey ---------------- */
+
+@Composable
+private fun BeginView(vm: ListViewModel, version: Int) {
+    val c = LightThemeTokens.colors
+    val hold = remember { Animatable(0f) }
+    val single = remember { Animatable(1f) }
+    val wave = remember { Animatable(0f) }
+    val first = remember { Animatable(0f) }
+    val rise = remember { Animatable(0f) }
+    var starting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(version) {
+                detectTapGestures(
+                    onPress = {
+                        // before the "?" pages have been seen, nothing responds: the white "?" is the way in
+                        if (starting || !vm.journal.seenHow) return@detectTapGestures
+                        val job = scope.launch {
+                            hold.snapTo(0f)
+                            hold.animateTo(1f, tween(BEGIN_HOLD_MS, easing = LinearEasing))
+                            starting = true
+                            // runs on its own, so letting go doesn't stop it
+                            scope.launch {
+                                // the ring and the one circle fade as the 10 days fade in, a slow wave from day 1;
+                                // day 1 opens white; the row rises to the top, and the list appears beneath it
+                                launch { hold.animateTo(0f, tween(1400)) }
+                                launch { single.animateTo(0f, tween(1400)) }
+                                wave.animateTo(DAYS + WAVE - 1f, tween(3400, easing = LinearEasing))
+                                delay(200)
+                                first.animateTo(1f, tween(900))
+                                delay(500)
+                                rise.animateTo(1f, tween(1600, easing = FastOutSlowInEasing))
+                                vm.beginJourney()
+                            }
+                        }
+                        tryAwaitRelease()
+                        job.cancel()
+                        if (!starting) scope.launch { hold.animateTo(0f, tween(300)) }
+                    },
+                )
+            },
+    ) {
+        val mid = maxHeight / 2
+        val cy = mid + (TOP_ROW - mid) * rise.value
+        // the one circle, and the ring that draws around it while held
+        Canvas(Modifier.size(64.dp).align(Alignment.Center)) {
+            val r = DOT.toPx() / 2
+            val stroke = 1.5.dp.toPx()
+            if (single.value > 0f) drawCircle(c.contentSecondary.copy(alpha = single.value), r - stroke / 2, style = Stroke(stroke))
+            if (hold.value > 0f) {
+                val ringR = 24.dp.toPx()
+                drawArc(
+                    c.content,
+                    startAngle = -90f,
+                    sweepAngle = 360f * hold.value,
+                    useCenter = false,
+                    topLeft = Offset(size.width / 2 - ringR, size.height / 2 - ringR),
+                    size = Size(ringR * 2, ringR * 2),
+                    style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
+                    alpha = if (starting) hold.value else 1f,
+                )
+            }
+        }
+        if (wave.value > 0f) {
+            DaysRow(
+                complete = List(DAYS) { false },
+                today = -1,
+                alphas = List(DAYS) { waveAt(wave.value, it) },
+                whiteFirst = first.value,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = cy - (DOT + 4.dp) / 2),
+            )
+        }
+    }
+}
+
+/* ---------------- the day: the row of days above today's 5 things ---------------- */
+
+@Composable
+private fun DayView(vm: ListViewModel, version: Int) {
+    val j = vm.journal
+    val c = LightThemeTokens.colors
+    val today = j.dayIndex()
+    val list = j.todayList()
+    val complete = j.completeToday()
+    val running by vm.running.collectAsState()
+    val justBegan by vm.justBegan.collectAsState()
+
+    // when the fifth thing is done, the list fades, the days come down to the middle, and today fills in
+    val listAlpha = remember { Animatable(if (complete || justBegan) 0f else 1f) }
+    val down = remember { Animatable(if (complete) 1f else 0f) }
+    val todayFill = remember { Animatable(if (complete) 1f else 0f) }
+    LaunchedEffect(justBegan) {
+        if (justBegan) {
+            listAlpha.animateTo(1f, tween(1400))
+            vm.beganShown()
+        }
+    }
+    LaunchedEffect(complete, today) {
+        if (complete && down.value < 1f) {
+            delay(700)
+            listAlpha.animateTo(0f, tween(1400))
+            down.animateTo(1f, tween(1800, easing = FastOutSlowInEasing))
+            todayFill.animateTo(1f, tween(1600, easing = FastOutSlowInEasing))
+        } else if (!complete) {
+            down.snapTo(0f)
+            todayFill.snapTo(0f)
+            if (!vm.justBegan.value) listAlpha.snapTo(1f)
+        }
+    }
+
+    // a short line circles the running timer: one turn every 4 seconds, with no count of the time
+    val spin by rememberInfiniteTransition(label = "spin").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing), RepeatMode.Restart),
+        label = "s",
+    )
+    val caret by rememberInfiniteTransition(label = "caret").animateFloat(
+        initialValue = 1f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse),
+        label = "c",
+    )
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .then(if (running != null) Modifier.keepScreenOn() else Modifier),
+    ) {
+        val mid = maxHeight / 2
+        val cy = TOP_ROW + (mid - TOP_ROW) * down.value
+        DaysRow(
+            complete = List(DAYS) { j.completeAt(it) },
+            today = today,
+            todayFill = todayFill.value,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset(y = cy - (DOT + 4.dp) / 2),
+        )
+        if (listAlpha.value > 0f) {
+            val written = j.allWritten(list)
+            val firstEmpty = list.indexOfFirst { it.text.isBlank() }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 56.dp, start = 8.dp, end = 6.dp)
+                    .alpha(listAlpha.value),
+            ) {
+                list.forEachIndexed { i, item ->
+                    ItemRow(
+                        vm = vm,
+                        i = i,
+                        item = item,
+                        written = written,
+                        running = running,
+                        caret = if (i == firstEmpty) caret else -1f,
+                        spin = spin,
+                    )
+                }
+            }
+        }
+        if (vm.shortTimers) {
+            LightText(
+                text = "short timers",
+                variant = LightTextVariant.Micro,
+                lighten = true,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ItemRow(vm: ListViewModel, i: Int, item: Item, written: Boolean, running: Int?, caret: Float, spin: Float) {
+    val c = LightThemeTokens.colors
+    val grey = c.contentSecondary
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .alpha(if (running != null && running != i) 0.35f else 1f),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // the box: a tap checks it, once all 5 are written
+        Box(
+            Modifier
+                .size(44.dp)
+                .lightClickable(enabled = written) { vm.toggle(i) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(20.dp)) {
+                val stroke = 1.5.dp.toPx()
+                if (item.done) {
+                    drawRoundRect(c.content, cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                    val p = Path().apply {
+                        moveTo(size.width * 0.25f, size.height * 0.52f)
+                        lineTo(size.width * 0.43f, size.height * 0.70f)
+                        lineTo(size.width * 0.76f, size.height * 0.33f)
+                    }
+                    drawPath(p, c.background, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+                } else {
+                    drawRoundRect(
+                        grey,
+                        topLeft = Offset(stroke / 2, stroke / 2),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+                        style = Stroke(stroke),
+                    )
+                }
+            }
+        }
+        // the words: a tap writes the line (or changes it, until it's checked or started)
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .lightClickable(hapticsEnabled = false) { vm.edit(i) }
+                .padding(start = 4.dp, end = 8.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (item.text.isNotBlank()) {
+                LightText(
+                    text = item.text,
+                    variant = LightTextVariant.Paragraph,
+                    color = if (item.done) infoGrey() else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .drawBehind {
+                            val y = size.height - 0.5.dp.toPx()
+                            drawLine(grey.copy(alpha = 0.45f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+                        },
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (caret >= 0f) Box(Modifier.width(2.dp).height(20.dp).alpha(if (caret > 0.5f) 1f else 0f).background(c.content))
+                }
+            }
+        }
+        // the circle: appears once all 5 are written; a tap starts 5 minutes, a second tap stops them
+        Box(
+            Modifier
+                .size(44.dp)
+                .lightClickable(enabled = written && !item.done) { vm.tapTimer(i) },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (written) {
+                Canvas(Modifier.size(28.dp)) {
+                    val stroke = 1.5.dp.toPx()
+                    val r = size.minDimension / 2 - 2.dp.toPx()
+                    when {
+                        running == i -> {
+                            drawCircle(grey.copy(alpha = 0.5f), r, style = Stroke(stroke))
+                            drawArc(
+                                c.content,
+                                startAngle = spin - 90f,
+                                sweepAngle = 42f,
+                                useCenter = false,
+                                topLeft = Offset(size.width / 2 - r, size.height / 2 - r),
+                                size = Size(r * 2, r * 2),
+                                style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
+                            )
+                        }
+                        item.done -> drawCircle(grey.copy(alpha = 0.4f), r, style = Stroke(stroke))
+                        else -> drawCircle(grey, r, style = Stroke(stroke))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- writing one line ---------------- */
+
+@Composable
+private fun WriteView(vm: ListViewModel, vib: LightVibrator, index: Int) {
+    val c = LightThemeTokens.colors
+    val b = LightThemeTokens.typography.paragraph
+    val style = b.copy(
+        color = c.content,
+        fontSize = if (b.fontSize.isSp) b.fontSize.value.designVerticalPxToSp() else b.fontSize,
+        lineHeight = if (b.lineHeight.isSp) b.lineHeight.value.designVerticalPxToSp() else b.lineHeight,
+    )
+    val state = rememberTextFieldState(vm.journal.todayList().getOrNull(index)?.text ?: "")
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val capsTarget = remember { mutableStateOf<Lp3KeyboardViewModel<*>?>(null) }
+    val callback = remember(state) {
+        TextFieldKeyboardCallback(
+            state = state,
+            singleLine = true,
+            onReturn = { vm.writeDone(state.text.toString()) },
+            onHaptic = { vib.click() },
+            onCapsModeChange = { caps -> capsTarget.value?.setCapsMode(caps) },
+        )
+    }
+    val keyboard = remember(callback) {
+        EnQwertyLp3KeyboardViewModel<Unit>(
+            callback,
+            // no letters popping up as keys are pressed
+            keyboardOptionsFlow = MutableStateFlow(
+                KeyboardOptions(defaultEmojis, displayReturn = true, displayVoice = false, enableKeyAnimation = false, swipeEnabled = false),
+            ),
+            optionsForLayout = { LayoutOptions(!it.isRootLayout) },
+        )
+    }
+    capsTarget.value = keyboard
+    LaunchedEffect(callback) {
+        snapshotFlow { state.selection to state.text.toString() }.collect {
+            if (state.text.length > ITEM_MAX) state.edit { replace(ITEM_MAX, length, "") }
+            callback.updateCapsMode()
+        }
+    }
+    val last = vm.journal.todayList().count { it.text.isBlank() } <= 1 && vm.journal.todayList()[index].text.isBlank()
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .pointerInput(Unit) { detectTapGestures { } },
+    ) {
+        LightTopBar(
+            leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = { vm.writeDone(null) }),
+            center = LightTopBarCenter.Text("${index + 1} of $THINGS"),
+            modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
+        )
+        val follow = rememberScrollState()
+        LaunchedEffect(Unit) {
+            snapshotFlow { follow.maxValue }.collect { follow.scrollTo(it) }
+        }
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .padding(horizontal = 2f.gridUnitsAsDp())
+                .verticalScroll(follow, enabled = false),
+            contentAlignment = Alignment.TopStart,
+        ) {
+            BasicText(
+                text = state.text.toString(),
+                style = style,
+                onTextLayout = { layout = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            layout?.let { l ->
+                val pos = state.selection.min.coerceIn(0, l.layoutInput.text.length)
+                val rect = l.getCursorRect(pos)
+                Box(
+                    Modifier
+                        .offset { IntOffset(rect.left.toInt(), rect.top.toInt()) }
+                        .width(2.dp)
+                        .height(with(LocalDensity.current) { rect.height.toDp() })
+                        .background(c.content),
+                )
+            }
+        }
+        LightEmbeddedLp3Keyboard(
+            viewModel = keyboard,
+            additionalBottomHeight = 5f.gridUnitsAsDp(),
+            bottomBar = {
+                LightBottomBar(
+                    items = listOf(
+                        LightBarButton.Text(text = if (last) "DONE" else "NEXT", onClick = { vm.writeDone(state.text.toString()) }),
+                    ),
+                )
+            },
+        )
+    }
+}
+
+/* ---------------- how it works ---------------- */
+
+/** ten, written out, for the report's heading */
+private fun daysWord(n: Int) = listOf("", "One day", "Two days", "Three days", "Four days", "Five days", "Six days", "Seven days",
+    "Eight days", "Nine days", "Ten days", "Eleven days", "Twelve days", "Thirteen days", "Fourteen days").getOrElse(n) { "$n days" }
+
+@Composable
+private fun HowView(vm: ListViewModel) {
+    val c = LightThemeTokens.colors
+    // pages: how this works (4, one step each) | why this (2). The Light screen is about 360 x 413 dp,
+    // so each page holds only what fits, with no scrolling
+    val pageTabs = listOf(0, 0, 0, 0, 1, 1)
+    var page by remember { mutableStateOf(0) }
+    val tab = pageTabs[page]
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .pointerInput(Unit) { detectTapGestures { } }
+            .pointerInput(Unit) {
+                var dx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dx = 0f },
+                    onDragEnd = {
+                        if (dx < -60f) page = (page + 1).coerceAtMost(pageTabs.size - 1)
+                        else if (dx > 60f) page = (page - 1).coerceAtLeast(0)
+                    },
+                ) { _, d -> dx += d }
+            },
+    ) {
+        LightTopBar(
+            leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = { vm.closeHowTo() }),
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            listOf("how this works", "why this").forEachIndexed { i, label ->
+                LightText(
+                    text = label,
+                    variant = LightTextVariant.Fine,
+                    color = if (tab == i) null else infoGrey(),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .lightClickable { page = pageTabs.indexOf(i) }
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                )
+            }
+        }
+        key(page) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 2f.gridUnitsAsDp(), vertical = 4.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                when (page) {
+                    0, 1, 2, 3 -> HowStep(page)
+                    4 -> WhyThis(0)
+                    else -> WhyThis(1)
+                }
+            }
+        }
+        // the pages within this tab: faint dots, the current one white
+        val within = pageTabs.indices.filter { pageTabs[it] == tab }
+        Row(
+            Modifier.align(Alignment.CenterHorizontally).height(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (within.size > 1) within.forEach { i ->
+                Box(Modifier.size(6.dp).background(if (i == page) c.content else c.contentSecondary.copy(alpha = 0.4f), RoundedCornerShape(3.dp)))
+            }
+        }
+        LightText(
+            text = "v$APP_VERSION",
+            variant = LightTextVariant.Micro,
+            lighten = true,
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .padding(top = 6.dp, bottom = 14.dp),
+        )
+    }
+}
+
+@Composable
+private fun HowStep(i: Int) {
+    listOf(
+        "1 · Begin" to "Press and hold the circle to start a $DAYS-day journey.",
+        "2 · Choose" to "Each morning, write $THINGS simple things to do today.",
+        "3 · Start" to "Touch the circle beside one and start. After 5 minutes it beeps and the box is checked, " +
+            "finished or not. You can also check it yourself.",
+        "4 · Complete" to "Check all $THINGS and the day is complete. After $DAYS days, you'll see your whole journey.",
+    ).drop(i).take(1).forEach { (head, body) ->
+        LightText(text = head, variant = LightTextVariant.Subheading, modifier = Modifier.padding(top = 14.dp))
+        LightText(text = body, variant = LightTextVariant.Copy, color = infoGrey(), modifier = Modifier.padding(top = 3.dp))
+    }
+}
+
+@Composable
+private fun WhyThis(half: Int) {
+    if (half == 0) LightText(text = "by design", variant = LightTextVariant.Heading, modifier = Modifier.padding(bottom = 16.dp))
+    listOf(
+        listOf("$THINGS things" to true, " — a good start to the day." to false),
+        listOf("5 minutes" to true, " — beginning is the goal." to false),
+        listOf("$DAYS days" to true, " — long enough to change a habit." to false),
+        listOf("The goal isn't to finish. It's to choose, and to begin. " to false, "Starting is the practice." to true),
+    ).drop(half * 2).take(2).forEach { parts -> Mixed(parts, Modifier.padding(bottom = 18.dp)) }
+}
+
+/** a darker grey for the info pages, so white and grey read clearly apart on the Light screen */
+@Composable
+private fun infoGrey(): Color {
+    val c = LightThemeTokens.colors
+    return if (c.content == Color.White) Color(0xFF808080) else c.contentSecondary
+}
+
+/** one paragraph in the Copy style, bright where it matters and grey elsewhere */
+@Composable
+private fun Mixed(parts: List<Pair<String, Boolean>>, modifier: Modifier = Modifier) {
+    val c = LightThemeTokens.colors
+    val b = LightThemeTokens.typography.copy
+    val fs = if (b.fontSize.isSp) b.fontSize.value.designVerticalPxToSp() else b.fontSize
+    val lh = if (b.lineHeight.isSp) b.lineHeight.value.designVerticalPxToSp() else b.lineHeight
+    val ls = if (b.letterSpacing.isSp) b.letterSpacing.value.designVerticalPxToSp() else b.letterSpacing
+    val style = b.copy(fontSize = fs, lineHeight = lh, letterSpacing = ls)
+    BasicText(
+        text = buildAnnotatedString {
+            parts.forEach { (t, bright) ->
+                withStyle(SpanStyle(color = if (bright) c.content else infoGrey())) { append(t) }
+            }
+        },
+        modifier = modifier,
+        style = style,
+    )
+}
+
+/* ---------------- the journey, at the end ---------------- */
+
+private val dateFmt = DateTimeFormatter.ofPattern("MMM d")
+
+@Composable
+private fun ReviewView(vm: ListViewModel, version: Int) {
+    val j = vm.journal
+    val c = LightThemeTokens.colors
+    val start = j.start ?: return
+    val end = start.plusDays((DAYS - 1).toLong())
+    val done = (0 until DAYS).sumOf { j.doneCount(it) }
+    val days = (0 until DAYS).count { j.completeAt(it) }
+    val hold = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+    ) {
+        item {
+            Column(Modifier.padding(top = 24.dp, bottom = 16.dp)) {
+                LightText(text = "journey " + j.number.toString().padStart(2, '0'), variant = LightTextVariant.Detail, lighten = true)
+                LightText(text = daysWord(DAYS), variant = LightTextVariant.Heading)
+                LightText(text = "${start.format(dateFmt)} – ${end.format(dateFmt)}", variant = LightTextVariant.Detail, lighten = true)
+            }
+        }
+        // every thing of every day: one column a day, filled where it was done
+        item {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.width(22.dp * DAYS).height(22.dp * THINGS)) {
+                    val cell = size.width / DAYS
+                    val r = cell * 0.3f
+                    val stroke = 1.2.dp.toPx()
+                    for (d in 0 until DAYS) {
+                        val list = j.dateAt(d)?.let { j.lists[it] }
+                        for (k in 0 until THINGS) {
+                            val o = Offset(cell * (d + 0.5f), cell * (k + 0.5f))
+                            if (list?.getOrNull(k)?.done == true) drawCircle(c.content, r, o)
+                            else drawCircle(c.contentSecondary.copy(alpha = 0.6f), r - stroke / 2, o, style = Stroke(stroke))
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+            ) {
+                listOf("$done" to "of ${DAYS * THINGS} begun", "$days" to "of $DAYS days complete").forEach { (v, l) ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        LightText(text = v, variant = LightTextVariant.Subheading)
+                        LightText(text = l, variant = LightTextVariant.Fine, lighten = true)
+                    }
+                }
+            }
+        }
+        // each day's list: its day and date in small grey, the things beneath, white where done
+        for (d in 0 until DAYS) {
+            val date = start.plusDays(d.toLong())
+            val list = j.lists[date]?.filter { it.text.isNotBlank() } ?: continue
+            if (list.isEmpty()) continue
+            item {
+                Column(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                    LightText(text = "day ${d + 1} · ${date.format(dateFmt)}", variant = LightTextVariant.Detail, color = infoGrey(), maxLines = 1)
+                    list.forEach { t ->
+                        LightText(
+                            text = t.text,
+                            variant = LightTextVariant.Paragraph,
+                            color = if (t.done) null else infoGrey(),
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 28.dp, bottom = 40.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .border(1.dp, c.contentSecondary, RoundedCornerShape(22.dp))
+                        .drawBehind {
+                            drawRect(c.content.copy(alpha = 0.2f), size = Size(size.width * hold.value, size.height))
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures(onPress = {
+                                val job = scope.launch {
+                                    hold.snapTo(0f)
+                                    hold.animateTo(1f, tween(AGAIN_HOLD_MS, easing = LinearEasing))
+                                    vm.beginAnother()
+                                }
+                                tryAwaitRelease()
+                                job.cancel()
+                                scope.launch { hold.snapTo(0f) }
+                            })
+                        }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    LightText(text = "hold to begin another journey", variant = LightTextVariant.Detail)
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- test settings: hold the "?" for 15 seconds ---------------- */
+
+@Composable
+private fun TestMenu(vm: ListViewModel, version: Int) {
+    val c = LightThemeTokens.colors
+    // the label flips the moment it is tapped, before anything else redraws
+    var short by remember { mutableStateOf(vm.shortTimers) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .lightClickable(hapticsEnabled = false) { vm.closeTestMenu() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.Start) {
+            LightText(
+                text = "test settings · v$APP_VERSION",
+                variant = LightTextVariant.Detail,
+                lighten = true,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            val rows = listOf(
+                ("short timers (10 seconds): " + if (short) "on" else "off") to { short = !short; vm.toggleShort() },
+                "fill today's list" to { vm.fillToday() },
+                "next day" to { vm.nextDay() },
+                "skip to the end of the journey" to { vm.skipToEnd() },
+                "reset everything" to { vm.resetAll() },
+                "close" to { vm.closeTestMenu() },
+            )
+            rows.forEach { (label, action) ->
+                LightText(
+                    text = label,
+                    variant = LightTextVariant.Copy,
+                    modifier = Modifier
+                        .lightClickable { action() }
+                        .padding(vertical = 10.dp),
+                )
+            }
+        }
+    }
+}

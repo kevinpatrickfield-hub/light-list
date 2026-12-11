@@ -1,0 +1,263 @@
+package com.kevinpatrickfield.lightlist
+
+import androidx.lifecycle.viewModelScope
+import com.thelightphone.sdk.LightVibrator
+import com.thelightphone.sdk.LightViewModel
+import com.thelightphone.sdk.SimpleLightScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.time.Duration.Companion.milliseconds
+
+/** what the test settings fill an empty list with */
+private val SAMPLE = listOf("make the bed", "stretch", "answer one letter", "water the plants", "clear the counter")
+
+class ListViewModel(
+    private val file: File,
+    private val vibrator: LightVibrator,
+) : LightViewModel<Unit>() {
+
+    val journal: Journal = Journal.load(file)
+
+    /** Bumped on every change so the screen redraws from [journal]. */
+    private val _version = MutableStateFlow(0)
+    val version: StateFlow<Int> = _version
+
+    /** the line being written, or null */
+    private val _editing = MutableStateFlow<Int?>(null)
+    val editing: StateFlow<Int?> = _editing
+
+    /** the line whose 5 minutes are running, or null */
+    private val _running = MutableStateFlow<Int?>(null)
+    val running: StateFlow<Int?> = _running
+
+    /** true just after the opening, so the list fades in once */
+    private val _justBegan = MutableStateFlow(false)
+    val justBegan: StateFlow<Boolean> = _justBegan
+    fun beganShown() { _justBegan.value = false }
+
+    private val _testMenu = MutableStateFlow(false)
+    val testMenu: StateFlow<Boolean> = _testMenu
+
+    private val _howTo = MutableStateFlow(false)
+    val howTo: StateFlow<Boolean> = _howTo
+    fun openHowTo() { _howTo.value = true }
+    fun closeHowTo() {
+        _howTo.value = false
+        if (!journal.seenHow) { journal.seenHow = true; changed() }
+    }
+
+    /** Short timers (10 seconds) are for testing, and are never kept: every launch starts with 5-minute timers. */
+    var shortTimers = false
+        private set
+    val timerMillis: Long get() = if (shortTimers) 10_000L else 300_000L
+
+    private var timerJob: Job? = null
+    private var closeJob: Job? = null
+
+    private fun changed(lastDay: Boolean = true) {
+        journal.checkEnd(lastDay)
+        if (journal.closed) stopTimer()
+        persist()
+        _version.value += 1
+    }
+
+    /** Writes the journal off the main thread, so taps never wait on the file. */
+    private fun persist() {
+        val json = journal.toJson()
+        viewModelScope.launch(Dispatchers.IO) { Journal.saveText(file, json) }
+    }
+
+    override fun onScreenShow(screen: SimpleLightScreen<Unit>) {
+        super.onScreenShow(screen)
+        resumeTimer()
+        changed()
+    }
+
+    /* ---------------- the opening ---------------- */
+
+    fun beginJourney() {
+        if (journal.start != null) return
+        journal.start = journal.today()
+        journal.closed = false
+        _justBegan.value = true
+        vibrator.vibrate(250.milliseconds)
+        changed()
+    }
+
+    fun beginAnother() {
+        journal.beginAnother()
+        changed()
+    }
+
+    /* ---------------- writing the list ---------------- */
+
+    private fun active() = journal.start != null && !journal.closed && !journal.completeToday()
+
+    /** A tap on a line: write it, or change it while it hasn't been checked or started. */
+    fun edit(i: Int) {
+        if (!active()) return
+        val item = journal.todayList()[i]
+        if (item.done || _running.value == i) return
+        // before the list is whole, lines are written in order: a tap anywhere opens the first empty one
+        val list = journal.todayList()
+        _editing.value = if (journal.allWritten(list)) i else list.indexOfFirst { it.text.isBlank() }.takeIf { it >= 0 } ?: i
+    }
+
+    /** The editor closes: [text] is null when cancelled. A kept line moves on to the next empty one. */
+    fun writeDone(text: String?) {
+        val i = _editing.value ?: return
+        if (text == null || text.isBlank()) {
+            _editing.value = null
+            return
+        }
+        val list = journal.editToday()
+        list[i].text = text.trim().replace('\n', ' ').take(ITEM_MAX)
+        val next = list.indexOfFirst { it.text.isBlank() }
+        _editing.value = if (next >= 0) next else null
+        if (next < 0) vibrator.vibrate(120.milliseconds)
+        changed()
+    }
+
+    /* ---------------- doing ---------------- */
+
+    /** A tap on a box checks it (or unchecks it); the 5 minutes aren't required. */
+    fun toggle(i: Int) {
+        if (!active()) return
+        val list = journal.editToday()
+        if (!journal.allWritten(list)) return
+        if (_running.value == i) stopTimer()
+        val item = list[i]
+        item.done = !item.done
+        item.timed = false
+        afterCheck(item.done, timed = false)
+    }
+
+    /** A tap on a circle starts its 5 minutes; a tap on the running one stops it, and that line starts over. */
+    fun tapTimer(i: Int) {
+        if (!active()) return
+        val list = journal.todayList()
+        if (!journal.allWritten(list) || list[i].done) return
+        val cur = _running.value
+        if (cur == i) {
+            stopTimer()
+            vibrator.click()
+            persist()
+            return
+        }
+        if (cur != null) return
+        val run = Run(journal.today(), i, System.currentTimeMillis())
+        journal.run = run
+        persist()
+        vibrator.vibrate(120.milliseconds)
+        startLoop(run)
+    }
+
+    private fun startLoop(run: Run) {
+        _running.value = run.index
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            while (System.currentTimeMillis() - run.startMs < timerMillis) delay(250)
+            finishTimer(run.index)
+        }
+    }
+
+    /** A timer left running when the tool closed carries on: finish it, or pick it up again. */
+    private fun resumeTimer() {
+        val run = journal.run ?: return
+        if (_running.value != null) return
+        if (run.date != journal.today() || journal.closed) {
+            journal.run = null
+            return
+        }
+        if (System.currentTimeMillis() - run.startMs >= timerMillis) finishTimer(run.index) else startLoop(run)
+    }
+
+    private fun stopTimer() {
+        timerJob?.cancel()
+        timerJob = null
+        _running.value = null
+        journal.run = null
+    }
+
+    private fun finishTimer(i: Int) {
+        timerJob = null
+        _running.value = null
+        journal.run = null
+        val list = journal.editToday()
+        if (i !in list.indices || list[i].done) { persist(); return }
+        list[i].done = true
+        list[i].timed = true
+        Bell.ring()
+        afterCheck(true, timed = true)
+    }
+
+    private fun afterCheck(done: Boolean, timed: Boolean) {
+        val complete = journal.completeToday()
+        when {
+            complete -> vibrator.vibrate(900.milliseconds)
+            timed -> vibrator.vibrate(400.milliseconds)
+            else -> vibrator.click()
+        }
+        // on the last day, the day completes on screen first, then the journey closes
+        changed(lastDay = false)
+        if (complete && journal.dayIndex() == DAYS - 1) {
+            closeJob?.cancel()
+            closeJob = viewModelScope.launch {
+                delay(6000)
+                changed()
+            }
+        }
+    }
+
+    /* ---------------- test settings: hold the "?" for 15 seconds ---------------- */
+    fun openTestMenu() { _testMenu.value = true }
+    fun closeTestMenu() { _testMenu.value = false }
+    fun toggleShort() {
+        shortTimers = !shortTimers
+        _version.value += 1
+    }
+    fun fillToday() {
+        if (!active()) return
+        val list = journal.editToday()
+        list.forEachIndexed { k, it -> if (it.text.isBlank()) it.text = SAMPLE[k] }
+        _testMenu.value = false
+        changed()
+    }
+    fun nextDay() {
+        stopTimer()
+        _editing.value = null
+        journal.dayOffset += 1
+        changed()
+    }
+    fun skipToEnd() {
+        stopTimer()
+        _editing.value = null
+        if (journal.start == null) journal.start = journal.today()
+        journal.dayOffset += maxOf(0, DAYS - journal.dayIndex())
+        _testMenu.value = false
+        changed()
+    }
+    fun resetAll() {
+        stopTimer()
+        closeJob?.cancel()
+        _editing.value = null
+        journal.resetAll()
+        _testMenu.value = false
+        changed()
+    }
+
+    override fun onBackPressed(): Boolean {
+        if (_editing.value != null) { _editing.value = null; return true }
+        if (_howTo.value) { closeHowTo(); return true }
+        if (_testMenu.value) { _testMenu.value = false; return true }
+        return false
+    }
+}
+
+/** the longest a line can be */
+const val ITEM_MAX = 60
