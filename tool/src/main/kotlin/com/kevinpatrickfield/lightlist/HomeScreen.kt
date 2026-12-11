@@ -64,6 +64,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.thelightphone.lp3Keyboard.ui.KeyboardOptions
 import com.thelightphone.lp3Keyboard.ui.LayoutOptions
@@ -96,7 +97,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.2"
+private const val APP_VERSION = "0.3"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -243,9 +244,19 @@ private const val STONE_PATH =
 
 private val STONE_W = 100.dp
 
-/** the stone, drawn in one thin white line, its window empty and white like referent's on a complete day */
+/** the stone's height, from its width */
+private val STONE_H = STONE_W * 950f / 700f
+
+/** where the stone's centre sits, and where the row of days rests beneath it (the start screen and a complete day) */
+private fun stoneY(mid: Dp) = mid - STONE_H / 4
+private fun restY(mid: Dp) = stoneY(mid) + STONE_H / 2 + 52.dp
+
+/**
+ * The stone, drawn in one thin white line. Its window is white on a complete day ([windowWhite]) and grey before
+ * a journey; [hold] (0..1) draws a bold ring just inside the window while it is held.
+ */
 @Composable
-private fun Stone(modifier: Modifier = Modifier) {
+private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, hold: Float = 0f, holdAlpha: Float = 1f) {
     val c = LightThemeTokens.colors
     val base = remember { PathParser().parsePathString(STONE_PATH).toPath() }
     Canvas(modifier.width(STONE_W).height(STONE_W * 950f / 700f)) {
@@ -254,19 +265,33 @@ private fun Stone(modifier: Modifier = Modifier) {
         val outline = Path().apply { addPath(base) }
         outline.transform(Matrix().apply { scale(k, k) })
         drawPath(outline, c.content, style = Stroke(w))
-        drawCircle(c.content, 128f * k - w / 2, Offset(350f * k, 370f * k), style = Stroke(w))
+        val wc = Offset(350f * k, 370f * k)
+        val r = 128f * k
+        drawCircle(if (windowWhite) c.content else c.contentSecondary, r - w / 2, wc, style = Stroke(w))
+        if (hold > 0f) {
+            val hw = 2.5.dp.toPx()
+            drawArc(
+                color = c.content.copy(alpha = holdAlpha),
+                startAngle = -90f,
+                sweepAngle = 360f * hold,
+                useCenter = false,
+                topLeft = Offset(wc.x - r + hw / 2, wc.y - r + hw / 2),
+                size = Size(2 * r - hw, 2 * r - hw),
+                style = Stroke(hw),
+            )
+        }
     }
 }
 
-/* ---------------- the opening: hold the one circle to begin a journey ---------------- */
+/* ---------------- the opening: hold the stone to begin a journey ---------------- */
 
 @Composable
 private fun BeginView(vm: ListViewModel, version: Int) {
-    val c = LightThemeTokens.colors
     val hold = remember { Animatable(0f) }
-    val single = remember { Animatable(1f) }
+    val ringOut = remember { Animatable(1f) }
     val wave = remember { Animatable(0f) }
     val first = remember { Animatable(0f) }
+    val stoneOut = remember { Animatable(1f) }
     val rise = remember { Animatable(0f) }
     var starting by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -284,15 +309,17 @@ private fun BeginView(vm: ListViewModel, version: Int) {
                             starting = true
                             // runs on its own, so letting go doesn't stop it
                             scope.launch {
-                                // the ring and the one circle fade as the 10 days fade in, a slow wave from day 1;
-                                // day 1 opens white; the row rises to the top, and the list appears beneath it
-                                launch { hold.animateTo(0f, tween(1400)) }
-                                launch { single.animateTo(0f, tween(1400)) }
+                                // the 10 days fade in beneath the stone, a slow wave from day 1, while the ring stays bold;
+                                // day 1 opens white and the ring fades; then the stone fades as the days rise to the top,
+                                // and the list appears beneath them
                                 wave.animateTo(DAYS + WAVE - 1f, tween(3400, easing = LinearEasing))
                                 delay(200)
+                                launch { ringOut.animateTo(0f, tween(1400)) }
                                 first.animateTo(1f, tween(900))
-                                delay(500)
-                                rise.animateTo(1f, tween(1600, easing = FastOutSlowInEasing))
+                                delay(900)
+                                launch { stoneOut.animateTo(0f, tween(1300)) }
+                                delay(300)
+                                rise.animateTo(1f, tween(1700, easing = FastOutSlowInEasing))
                                 vm.beginJourney()
                             }
                         }
@@ -304,25 +331,17 @@ private fun BeginView(vm: ListViewModel, version: Int) {
             },
     ) {
         val mid = maxHeight / 2
-        val cy = mid + (TOP_ROW - mid) * rise.value
-        // the one circle, and the ring that draws around it while held
-        Canvas(Modifier.size(64.dp).align(Alignment.Center)) {
-            val r = DOT.toPx() / 2
-            val stroke = 1.5.dp.toPx()
-            if (single.value > 0f) drawCircle(c.contentSecondary.copy(alpha = single.value), r - stroke / 2, style = Stroke(stroke))
-            if (hold.value > 0f) {
-                val ringR = 24.dp.toPx()
-                drawArc(
-                    c.content,
-                    startAngle = -90f,
-                    sweepAngle = 360f * hold.value,
-                    useCenter = false,
-                    topLeft = Offset(size.width / 2 - ringR, size.height / 2 - ringR),
-                    size = Size(ringR * 2, ringR * 2),
-                    style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
-                    alpha = if (starting) hold.value else 1f,
-                )
-            }
+        val cy = restY(mid) + (TOP_ROW - restY(mid)) * rise.value
+        if (stoneOut.value > 0f) {
+            Stone(
+                windowWhite = false,
+                hold = hold.value,
+                holdAlpha = if (starting) ringOut.value else 1f,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = stoneY(mid) - STONE_H / 2)
+                    .alpha(stoneOut.value),
+            )
         }
         if (wave.value > 0f) {
             DaysRow(
@@ -397,14 +416,12 @@ private fun DayView(vm: ListViewModel, version: Int) {
             .then(if (running != null) Modifier.keepScreenOn() else Modifier),
     ) {
         val mid = maxHeight / 2
-        val stoneY = mid - STONE_W * 950f / 700f / 4
-        val restY = stoneY + STONE_W * 950f / 700f / 2 + 52.dp
-        val cy = TOP_ROW + (restY - TOP_ROW) * down.value
+        val cy = TOP_ROW + (restY(mid) - TOP_ROW) * down.value
         if (stoneAlpha.value > 0f) {
             Stone(
                 Modifier
                     .align(Alignment.TopCenter)
-                    .offset(y = stoneY - STONE_W * 950f / 700f / 2)
+                    .offset(y = stoneY(mid) - STONE_H / 2)
                     .alpha(stoneAlpha.value),
             )
         }
@@ -740,7 +757,7 @@ private fun HowView(vm: ListViewModel) {
 @Composable
 private fun HowStep(i: Int) {
     listOf(
-        "1 · Begin" to "Press and hold the circle to start a $DAYS-day journey.",
+        "1 · Begin" to "Press and hold the stone to start a $DAYS-day journey.",
         "2 · Choose" to "Each morning, write $THINGS simple things to do today.",
         "3 · Start" to "Touch the circle beside one and start. After 5 minutes it beeps and the box is checked, " +
             "finished or not. You can also check it yourself.",
