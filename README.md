@@ -2,9 +2,10 @@
 
 Five simple things a day, for the Light Phone III.
 
-Each morning, touch the stone and write 5 simple things to do today. Press and hold a box and begin:
-it fills slowly over 5 minutes, then beeps and checks itself, finished or not. Tap it to check it
-sooner; hold it to start over. Check all 5 and the stone returns, its window filled with light. Ten days make a journey, and at the
+Each morning, touch the stone and write 5 simple things to do today. Each thing is its own rectangle.
+Press and hold one and begin: it fills slowly with white over 5 minutes, then beeps and is white
+all through, finished or not. Tap it to finish sooner; hold it to start over. When all 5 are white,
+the stone returns, its window filled with light. Ten days make a journey, and at the
 end you see all of it: a dot for every thing, and the list of everything you did.
 
 The goal isn't to finish. It's to choose, and to begin.

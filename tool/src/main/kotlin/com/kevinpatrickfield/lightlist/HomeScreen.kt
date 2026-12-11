@@ -48,6 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -98,7 +101,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.8"
+private const val APP_VERSION = "0.9"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -467,7 +470,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 62.dp, start = 8.dp, end = 12.dp)
+                    .padding(top = 54.dp, start = 14.dp, end = 14.dp)
                     .alpha(listAlpha),
             ) {
                 list.forEachIndexed { i, item ->
@@ -496,11 +499,13 @@ private fun DayView(vm: ListViewModel, version: Int) {
 }
 
 /**
- * One of the day's 5. The box does it all: a 3-second hold starts 5 minutes (a bold line draws round the box as it's
- * held) and the box fills slowly from the bottom, then checks itself with a beep. A tap while it fills checks it at
- * once; a hold while it fills empties it (interrupted: the line unwinds), and a hold on a checked box unchecks it.
- * The line's words and check come as plain values, not as the Item itself: the Item is changed in place, so Compose
- * would see the same object and skip redrawing the row (the bug in v0.6, where written lines didn't appear).
+ * One of the day's 5: its own rectangle, the width of the screen, the words inside. A 3-second hold anywhere on it
+ * starts 5 minutes (a bold line draws round it as it's held, like a sit's hold in referent), and the rectangle fills
+ * slowly with white from the left; at 5 minutes it beeps and is white all through: done. A tap while it fills makes
+ * it done at once; a hold while it fills empties it (interrupted: the line unwinds); a hold on a white one undoes it.
+ * A tap on one that hasn't started changes its words.
+ * The words and done come as plain values, not as the Item itself: the Item is changed in place, so Compose would
+ * see the same object and skip redrawing (the bug in v0.6, where written lines didn't appear).
  */
 @Composable
 private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, written: Boolean, running: Int?, progress: Float, empty: Boolean) {
@@ -508,76 +513,48 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
     val grey = c.contentSecondary
     val hold = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    Row(
+    val shape = RoundedCornerShape(4.dp)
+    val filled = if (done) 1f else if (running == i) progress else 0f
+    Box(
         Modifier
             .fillMaxWidth()
-            .height(54.dp)
-            .alpha(if (running != null && running != i) 0.35f else 1f),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .pointerInput(written, done, running) {
-                    detectTapGestures(onPress = {
-                        if (!vm.canHold(i)) return@detectTapGestures
-                        val pressed = System.currentTimeMillis()
-                        var fired = false
-                        val job = scope.launch {
-                            hold.snapTo(0f)
-                            hold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
-                            fired = true
-                            vm.holdBox(i)
-                            hold.snapTo(0f)
+            .padding(vertical = 4.dp)
+            .height(46.dp)
+            .alpha(if (running != null && running != i) 0.35f else 1f)
+            .pointerInput(written, done, running, text) {
+                detectTapGestures(onPress = {
+                    val pressed = System.currentTimeMillis()
+                    var fired = false
+                    val job = if (vm.canHold(i)) scope.launch {
+                        hold.snapTo(0f)
+                        hold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
+                        fired = true
+                        vm.holdBox(i)
+                        hold.snapTo(0f)
+                    } else null
+                    val up = tryAwaitRelease()
+                    job?.cancel()
+                    if (!fired) {
+                        if (job != null) scope.launch { hold.animateTo(0f, tween(300)) }
+                        if (up && System.currentTimeMillis() - pressed < TAP_MS) {
+                            if (running == i) vm.tapBox(i) else if (!done) vm.edit(i)
                         }
-                        val up = tryAwaitRelease()
-                        job.cancel()
-                        if (!fired) {
-                            scope.launch { hold.animateTo(0f, tween(300)) }
-                            if (up && System.currentTimeMillis() - pressed < TAP_MS) vm.tapBox(i)
-                        }
-                    })
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.size(22.dp)) {
-                val stroke = 1.5.dp.toPx()
-                val corner = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
-                if (done) {
-                    drawRoundRect(c.content, cornerRadius = corner)
-                    val p = Path().apply {
-                        moveTo(size.width * 0.25f, size.height * 0.52f)
-                        lineTo(size.width * 0.43f, size.height * 0.70f)
-                        lineTo(size.width * 0.76f, size.height * 0.33f)
                     }
-                    drawPath(p, c.background, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
-                } else {
-                    if (running == i) {
-                        // the fill rises from the bottom, inside the outline; there's no count of the time
-                        val inset = stroke * 1.5f
-                        val h = (size.height - inset * 2) * progress
-                        if (h > 0f) drawRect(c.content, topLeft = Offset(inset, size.height - inset - h), size = Size(size.width - inset * 2, h))
-                    }
-                    drawRoundRect(
-                        if (running == i) c.content else grey,
-                        topLeft = Offset(stroke / 2, stroke / 2),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = corner,
-                        style = Stroke(stroke),
-                    )
-                }
-                // the hold: a bold line draws round the box from the top middle; on a filling box it unwinds instead
+                })
+            }
+            .border(1.5.dp, if (running == i || done) c.content else grey.copy(alpha = if (text.isBlank() && !empty) 0.45f else 1f), shape)
+            .drawBehind {
+                // the hold: a bold line draws round the rectangle from the top middle; on a filling one it unwinds
                 val drawn = if (running == i) (if (hold.value > 0f) 1f - hold.value else 0f) else hold.value
                 if (drawn > 0f) {
-                    val bw = 2.5.dp.toPx()
+                    val bw = 3.dp.toPx()
                     val l = bw / 2
                     val r = size.width - bw / 2
                     val t = bw / 2
                     val b = size.height - bw / 2
-                    val side = r - l
                     val pts = listOf(Offset((l + r) / 2, t), Offset(r, t), Offset(r, b), Offset(l, b), Offset(l, t), Offset((l + r) / 2, t))
-                    val lens = listOf(side / 2, side, side, side, side / 2)
-                    var left = drawn * side * 4
+                    val lens = (0 until 5).map { (pts[it + 1] - pts[it]).getDistance() }
+                    var left = drawn * lens.sum()
                     val path = Path().apply { moveTo(pts[0].x, pts[0].y) }
                     for (k in lens.indices) {
                         if (left <= 0f) break
@@ -587,38 +564,36 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
                         path.lineTo(a0.x + (a1.x - a0.x) * f, a0.y + (a1.y - a0.y) * f)
                         left -= lens[k]
                     }
-                    drawPath(path, if (done) grey else c.content, style = Stroke(bw, cap = StrokeCap.Square))
+                    drawPath(path, c.content, style = Stroke(bw, cap = StrokeCap.Square))
                 }
+            },
+    ) {
+        // the words in white; over them, the white fill with the same words in black, shown as far as it has filled
+        Words(text, if (text.isBlank()) grey else c.content)
+        if (filled > 0f) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .drawWithContent { clipRect(right = size.width * filled) { this@drawWithContent.drawContent() } }
+                    .background(c.content, shape),
+            ) {
+                Words(text, c.background)
             }
         }
-        // the words: a tap writes the line (or changes it, until it's checked or started)
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxHeight()
-                .lightClickable(hapticsEnabled = false) { vm.edit(i) }
-                .padding(start = 6.dp, end = 4.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (text.isNotBlank()) {
-                LightText(
-                    text = text,
-                    variant = LightTextVariant.Paragraph,
-                    color = if (done) infoGrey() else null,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            } else {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(26.dp)
-                        .drawBehind {
-                            val y = size.height - 0.5.dp.toPx()
-                            drawLine(grey.copy(alpha = if (empty) 0.8f else 0.45f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
-                        },
-                )
-            }
+    }
+}
+
+@Composable
+private fun Words(text: String, color: Color) {
+    Box(Modifier.fillMaxSize().padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+        if (text.isNotBlank()) {
+            LightText(
+                text = text,
+                variant = LightTextVariant.Paragraph,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -808,9 +783,9 @@ private fun HowStep(i: Int) {
     listOf(
         "1 · Begin" to "Press and hold the stone to start a $DAYS-day journey.",
         "2 · Choose" to "Each morning, touch the stone and write $THINGS simple things to do today.",
-        "3 · Start" to "Press and hold a box, and start. It fills over 5 minutes, then beeps and checks itself, " +
-            "finished or not. Tap it to check it sooner; hold it to start over.",
-        "4 · Complete" to "Check all $THINGS and the stone fills with light. After $DAYS days, you'll see your whole journey.",
+        "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and turns white, " +
+            "finished or not. Tap it to finish sooner; hold it to start over.",
+        "4 · Complete" to "When all $THINGS are white, the stone fills with light. After $DAYS days, you'll see your whole journey.",
     ).drop(i).take(1).forEach { (head, body) ->
         LightText(text = head, variant = LightTextVariant.Subheading, modifier = Modifier.padding(top = 14.dp))
         LightText(text = body, variant = LightTextVariant.Copy, color = infoGrey(), modifier = Modifier.padding(top = 3.dp))
