@@ -131,36 +131,56 @@ class ListViewModel(
 
     /* ---------------- doing ---------------- */
 
-    /** A tap on a box checks it (or unchecks it); the 5 minutes aren't required. */
-    fun toggle(i: Int) {
+    /**
+     * A 3-second hold on a box, like a sit in referent: on an empty box it starts the 5 minutes (the box fills, then
+     * checks itself); on a filling box it empties it (interrupted, start again); on a checked box it unchecks it.
+     * Only one fills at a time.
+     */
+    fun holdBox(i: Int) {
         if (!active()) return
         val list = journal.editToday()
         if (!journal.allWritten(list)) return
-        if (_running.value == i) stopTimer()
-        val item = list[i]
-        item.done = !item.done
-        item.timed = false
-        afterCheck(item.done, timed = false)
+        val cur = _running.value
+        when {
+            cur == i -> {
+                stopTimer()
+                vibrator.click()
+                changed()
+            }
+            list[i].done -> {
+                list[i].done = false
+                list[i].timed = false
+                vibrator.click()
+                changed()
+            }
+            cur == null -> {
+                val run = Run(journal.today(), i, System.currentTimeMillis())
+                journal.run = run
+                persist()
+                vibrator.vibrate(120.milliseconds)
+                startLoop(run)
+                _version.value += 1
+            }
+        }
     }
 
-    /** A tap on a circle starts its 5 minutes; a tap on the running one stops it, and that line starts over. */
-    fun tapTimer(i: Int) {
-        if (!active()) return
+    /** A tap on the filling box checks it at once (finished sooner). A tap on any other box does nothing. */
+    fun tapBox(i: Int) {
+        if (!active() || _running.value != i) return
+        val list = journal.editToday()
+        stopTimer()
+        list[i].done = true
+        list[i].timed = false
+        afterCheck(true, timed = false)
+    }
+
+    /** whether a hold on this box would do something, so the screen only draws the hold where it counts */
+    fun canHold(i: Int): Boolean {
+        if (!active()) return false
         val list = journal.todayList()
-        if (!journal.allWritten(list) || list[i].done) return
+        if (!journal.allWritten(list)) return false
         val cur = _running.value
-        if (cur == i) {
-            stopTimer()
-            vibrator.click()
-            persist()
-            return
-        }
-        if (cur != null) return
-        val run = Run(journal.today(), i, System.currentTimeMillis())
-        journal.run = run
-        persist()
-        vibrator.vibrate(120.milliseconds)
-        startLoop(run)
+        return cur == i || list[i].done || cur == null
     }
 
     private fun startLoop(run: Run) {

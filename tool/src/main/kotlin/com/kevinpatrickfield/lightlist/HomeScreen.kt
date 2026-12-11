@@ -98,10 +98,16 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.7"
+private const val APP_VERSION = "0.8"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
+
+/** the hold on a box that starts its 5 minutes (or empties or unchecks it): the same as a sit's hold in referent */
+private const val HOLD_MS = 3000
+
+/** a press shorter than this is a tap */
+private const val TAP_MS = 400L
 
 /** the hold that begins another journey from the report */
 private const val AGAIN_HOLD_MS = 3000
@@ -119,11 +125,11 @@ private fun waveAt(front: Float, i: Int): Float {
 }
 
 /** the day dots: their size and the space between their centres */
-private val DOT = 15.dp
-private val DOT_STEP = 31.dp
+private val DOT = 18.dp
+private val DOT_STEP = 33.dp
 
 /** where the row of days sits while the list is showing: the centre of its dots, from the top */
-private val TOP_ROW = 30.dp
+private val TOP_ROW = 32.dp
 
 @InitialScreen
 class HomeScreen(sealedActivity: SealedLightActivity) :
@@ -187,7 +193,7 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 }
                 // the name, bottom right, across from the "?": on the screens with the stone, so light-list is
                 // never mistaken for referent. A tap hides it; a tap on the same corner brings it back.
-                val stoneShown = !j.closed && (j.start == null || j.completeToday())
+                val stoneShown = !j.closed && (j.start == null || j.completeToday() || j.todayList().all { it.text.isBlank() })
                 if (stoneShown) {
                     val nameAlpha by animateFloatAsState(
                         targetValue = if (j.nameHidden) 0f else 1f,
@@ -273,16 +279,16 @@ private val STONE_W = 100.dp
 /** the stone's height, from its width */
 private val STONE_H = STONE_W * 950f / 700f
 
-/** where the stone's centre sits, and where the row of days rests beneath it (the start screen and a complete day) */
-private fun stoneY(mid: Dp) = mid - STONE_H / 4
-private fun restY(mid: Dp) = stoneY(mid) + STONE_H / 2 + 52.dp
+/** the stone sits in the middle of the screen; before a journey, the days fade in beneath it */
+private fun stoneY(mid: Dp) = mid
+private fun restY(mid: Dp) = stoneY(mid) + STONE_H / 2 + 44.dp
 
 /**
- * The stone, drawn in one thin white line. Its window is white on a complete day ([windowWhite]) and grey before
- * a journey; [hold] (0..1) draws a bold ring just inside the window while it is held.
+ * The stone, drawn in one thin white line. Its window is white on a complete day ([windowWhite]) and grey otherwise;
+ * [fill] (0..1) fills the window with light (a complete day); [hold] (0..1) draws a bold ring just inside the window.
  */
 @Composable
-private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, hold: Float = 0f, holdAlpha: Float = 1f) {
+private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fill: Float = 0f, hold: Float = 0f, holdAlpha: Float = 1f) {
     val c = LightThemeTokens.colors
     val base = remember { PathParser().parsePathString(STONE_PATH).toPath() }
     Canvas(modifier.width(STONE_W).height(STONE_W * 950f / 700f)) {
@@ -294,6 +300,8 @@ private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, ho
         val wc = Offset(350f * k, 370f * k)
         val r = 128f * k
         drawCircle(if (windowWhite) c.content else c.contentSecondary, r - w / 2, wc, style = Stroke(w))
+        // the light sits just inside the window's outline, leaving a thin dark ring, as in referent
+        if (fill > 0f) drawCircle(c.content.copy(alpha = fill), (r - 4.dp.toPx()) * (0.6f + 0.4f * fill), wc)
         if (hold > 0f) {
             val hw = 2.5.dp.toPx()
             drawArc(
@@ -336,14 +344,13 @@ private fun BeginView(vm: ListViewModel, version: Int) {
                             // runs on its own, so letting go doesn't stop it
                             scope.launch {
                                 // the 10 days fade in beneath the stone, a slow wave from day 1, while the ring stays bold;
-                                // day 1 opens white and the ring fades; then the stone fades as the days rise to the top,
-                                // and the list appears beneath them
+                                // day 1 opens white and the ring fades; then the days rise to the top. The stone stays:
+                                // it is where each day begins (a tap on it opens the writing)
                                 wave.animateTo(DAYS + WAVE - 1f, tween(3400, easing = LinearEasing))
                                 delay(200)
                                 launch { ringOut.animateTo(0f, tween(1400)) }
                                 first.animateTo(1f, tween(900))
                                 delay(900)
-                                launch { stoneOut.animateTo(0f, tween(1300)) }
                                 delay(300)
                                 rise.animateTo(1f, tween(1700, easing = FastOutSlowInEasing))
                                 vm.beginJourney()
@@ -383,7 +390,7 @@ private fun BeginView(vm: ListViewModel, version: Int) {
     }
 }
 
-/* ---------------- the day: the row of days above today's 5 things ---------------- */
+/* ---------------- the day: the days along the top; the stone, or today's 5 things ---------------- */
 
 @Composable
 private fun DayView(vm: ListViewModel, version: Int) {
@@ -392,49 +399,42 @@ private fun DayView(vm: ListViewModel, version: Int) {
     val today = j.dayIndex()
     val list = j.todayList()
     val complete = j.completeToday()
+    val empty = list.all { it.text.isBlank() }
     val running by vm.running.collectAsState()
-    val justBegan by vm.justBegan.collectAsState()
+    LaunchedEffect(Unit) { vm.beganShown() }
 
-    // when the fifth thing is done, the list fades, the referent stone appears in the middle,
-    // the days come down beneath it, and today fills in. The stone shows only on a complete day.
-    val listAlpha = remember { Animatable(if (complete || justBegan) 0f else 1f) }
-    val stoneAlpha = remember { Animatable(if (complete) 1f else 0f) }
-    val down = remember { Animatable(if (complete) 1f else 0f) }
+    // each day begins with the stone in the middle: a tap on it opens the writing. Once the 5 are written the stone
+    // gives way to the list. When the fifth is checked, the list fades, the stone returns and its window fills with
+    // light, and today's dot fills in.
+    val showStone = complete || empty
+    val listAlpha by animateFloatAsState(if (showStone) 0f else 1f, tween(1400), label = "list")
+    val stoneAlpha by animateFloatAsState(
+        if (showStone) 1f else 0f,
+        tween(1400, delayMillis = if (complete) 1300 else 0),
+        label = "stone",
+    )
+    val light = remember { Animatable(if (complete) 1f else 0f) }
     val todayFill = remember { Animatable(if (complete) 1f else 0f) }
-    LaunchedEffect(justBegan) {
-        if (justBegan) {
-            listAlpha.animateTo(1f, tween(1400))
-            vm.beganShown()
-        }
-    }
     LaunchedEffect(complete, today) {
-        if (complete && down.value < 1f) {
-            delay(700)
-            listAlpha.animateTo(0f, tween(1400))
-            launch { stoneAlpha.animateTo(1f, tween(2400)) }
-            down.animateTo(1f, tween(1800, easing = FastOutSlowInEasing))
-            todayFill.animateTo(1f, tween(1600, easing = FastOutSlowInEasing))
+        if (complete && light.value < 1f) {
+            delay(2900)
+            light.animateTo(1f, tween(2400, easing = FastOutSlowInEasing))
+            todayFill.animateTo(1f, tween(1400, easing = FastOutSlowInEasing))
         } else if (!complete) {
-            down.snapTo(0f)
-            stoneAlpha.snapTo(0f)
+            light.snapTo(0f)
             todayFill.snapTo(0f)
-            if (!vm.justBegan.value) listAlpha.snapTo(1f)
         }
     }
 
-    // a short line circles the running timer: one turn every 4 seconds, with no count of the time
-    val spin by rememberInfiniteTransition(label = "spin").animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(4000, easing = LinearEasing), RepeatMode.Restart),
-        label = "s",
-    )
-    val caret by rememberInfiniteTransition(label = "caret").animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse),
-        label = "c",
-    )
+    // the running box fills from the bottom over the 5 minutes
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(running) {
+        while (running != null) {
+            now = System.currentTimeMillis()
+            delay(500)
+        }
+    }
+    val progress = j.run?.let { ((now - it.startMs).toFloat() / vm.timerMillis).coerceIn(0f, 1f) } ?: 0f
 
     BoxWithConstraints(
         Modifier
@@ -442,31 +442,33 @@ private fun DayView(vm: ListViewModel, version: Int) {
             .then(if (running != null) Modifier.keepScreenOn() else Modifier),
     ) {
         val mid = maxHeight / 2
-        val cy = TOP_ROW + (restY(mid) - TOP_ROW) * down.value
-        if (stoneAlpha.value > 0f) {
-            Stone(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(y = stoneY(mid) - STONE_H / 2)
-                    .alpha(stoneAlpha.value),
-            )
-        }
         DaysRow(
             complete = List(DAYS) { j.completeAt(it) },
             today = today,
             todayFill = todayFill.value,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .offset(y = cy - (DOT + 4.dp) / 2),
+                .offset(y = TOP_ROW - (DOT + 4.dp) / 2),
         )
-        if (listAlpha.value > 0f) {
-            val written = j.allWritten(list)
+        if (stoneAlpha > 0f) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = stoneY(mid) - STONE_H / 2 - 12.dp)
+                    .alpha(stoneAlpha)
+                    .lightClickable(enabled = empty && !complete) { vm.edit(0) }
+                    .padding(12.dp),
+            ) {
+                Stone(windowWhite = complete, fill = light.value)
+            }
+        }
+        if (listAlpha > 0f) {
             val firstEmpty = list.indexOfFirst { it.text.isBlank() }
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = 56.dp, start = 8.dp, end = 6.dp)
-                    .alpha(listAlpha.value),
+                    .padding(top = 62.dp, start = 8.dp, end = 12.dp)
+                    .alpha(listAlpha),
             ) {
                 list.forEachIndexed { i, item ->
                     ItemRow(
@@ -474,10 +476,10 @@ private fun DayView(vm: ListViewModel, version: Int) {
                         i = i,
                         text = item.text,
                         done = item.done,
-                        written = written,
+                        written = j.allWritten(list),
                         running = running,
-                        caret = if (i == firstEmpty) caret else -1f,
-                        spin = spin,
+                        progress = if (running == i) progress else 0f,
+                        empty = i == firstEmpty,
                     )
                 }
             }
@@ -487,18 +489,25 @@ private fun DayView(vm: ListViewModel, version: Int) {
                 text = "short timers",
                 variant = LightTextVariant.Micro,
                 lighten = true,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(14.dp),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 14.dp),
             )
         }
     }
 }
 
+/**
+ * One of the day's 5. The box does it all: a 3-second hold starts 5 minutes (a bold line draws round the box as it's
+ * held) and the box fills slowly from the bottom, then checks itself with a beep. A tap while it fills checks it at
+ * once; a hold while it fills empties it (interrupted: the line unwinds), and a hold on a checked box unchecks it.
+ * The line's words and check come as plain values, not as the Item itself: the Item is changed in place, so Compose
+ * would see the same object and skip redrawing the row (the bug in v0.6, where written lines didn't appear).
+ */
 @Composable
-// the line's words and check are passed as plain values, not as the Item itself: the Item is changed in place, so
-// Compose would see the same object and skip redrawing the row (the v0.6 bug where written lines didn't appear)
-private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, written: Boolean, running: Int?, caret: Float, spin: Float) {
+private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, written: Boolean, running: Int?, progress: Float, empty: Boolean) {
     val c = LightThemeTokens.colors
     val grey = c.contentSecondary
+    val hold = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
     Row(
         Modifier
             .fillMaxWidth()
@@ -506,17 +515,36 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
             .alpha(if (running != null && running != i) 0.35f else 1f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // the box: a tap checks it, once all 5 are written
         Box(
             Modifier
-                .size(44.dp)
-                .lightClickable(enabled = written) { vm.toggle(i) },
+                .size(48.dp)
+                .pointerInput(written, done, running) {
+                    detectTapGestures(onPress = {
+                        if (!vm.canHold(i)) return@detectTapGestures
+                        val pressed = System.currentTimeMillis()
+                        var fired = false
+                        val job = scope.launch {
+                            hold.snapTo(0f)
+                            hold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
+                            fired = true
+                            vm.holdBox(i)
+                            hold.snapTo(0f)
+                        }
+                        val up = tryAwaitRelease()
+                        job.cancel()
+                        if (!fired) {
+                            scope.launch { hold.animateTo(0f, tween(300)) }
+                            if (up && System.currentTimeMillis() - pressed < TAP_MS) vm.tapBox(i)
+                        }
+                    })
+                },
             contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(20.dp)) {
+            Canvas(Modifier.size(22.dp)) {
                 val stroke = 1.5.dp.toPx()
+                val corner = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
                 if (done) {
-                    drawRoundRect(c.content, cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()))
+                    drawRoundRect(c.content, cornerRadius = corner)
                     val p = Path().apply {
                         moveTo(size.width * 0.25f, size.height * 0.52f)
                         lineTo(size.width * 0.43f, size.height * 0.70f)
@@ -524,13 +552,42 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
                     }
                     drawPath(p, c.background, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
                 } else {
+                    if (running == i) {
+                        // the fill rises from the bottom, inside the outline; there's no count of the time
+                        val inset = stroke * 1.5f
+                        val h = (size.height - inset * 2) * progress
+                        if (h > 0f) drawRect(c.content, topLeft = Offset(inset, size.height - inset - h), size = Size(size.width - inset * 2, h))
+                    }
                     drawRoundRect(
-                        grey,
+                        if (running == i) c.content else grey,
                         topLeft = Offset(stroke / 2, stroke / 2),
                         size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+                        cornerRadius = corner,
                         style = Stroke(stroke),
                     )
+                }
+                // the hold: a bold line draws round the box from the top middle; on a filling box it unwinds instead
+                val drawn = if (running == i) (if (hold.value > 0f) 1f - hold.value else 0f) else hold.value
+                if (drawn > 0f) {
+                    val bw = 2.5.dp.toPx()
+                    val l = bw / 2
+                    val r = size.width - bw / 2
+                    val t = bw / 2
+                    val b = size.height - bw / 2
+                    val side = r - l
+                    val pts = listOf(Offset((l + r) / 2, t), Offset(r, t), Offset(r, b), Offset(l, b), Offset(l, t), Offset((l + r) / 2, t))
+                    val lens = listOf(side / 2, side, side, side, side / 2)
+                    var left = drawn * side * 4
+                    val path = Path().apply { moveTo(pts[0].x, pts[0].y) }
+                    for (k in lens.indices) {
+                        if (left <= 0f) break
+                        val f = (left / lens[k]).coerceAtMost(1f)
+                        val a0 = pts[k]
+                        val a1 = pts[k + 1]
+                        path.lineTo(a0.x + (a1.x - a0.x) * f, a0.y + (a1.y - a0.y) * f)
+                        left -= lens[k]
+                    }
+                    drawPath(path, if (done) grey else c.content, style = Stroke(bw, cap = StrokeCap.Square))
                 }
             }
         }
@@ -540,7 +597,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
                 .weight(1f)
                 .fillMaxHeight()
                 .lightClickable(hapticsEnabled = false) { vm.edit(i) }
-                .padding(start = 4.dp, end = 8.dp),
+                .padding(start = 6.dp, end = 4.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
             if (text.isNotBlank()) {
@@ -558,42 +615,9 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
                         .height(26.dp)
                         .drawBehind {
                             val y = size.height - 0.5.dp.toPx()
-                            drawLine(grey.copy(alpha = 0.45f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+                            drawLine(grey.copy(alpha = if (empty) 0.8f else 0.45f), Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
                         },
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (caret >= 0f) Box(Modifier.width(2.dp).height(20.dp).alpha(if (caret > 0.5f) 1f else 0f).background(c.content))
-                }
-            }
-        }
-        // the circle: appears once all 5 are written; a tap starts 5 minutes, a second tap stops them
-        Box(
-            Modifier
-                .size(44.dp)
-                .lightClickable(enabled = written && !done) { vm.tapTimer(i) },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (written) {
-                Canvas(Modifier.size(28.dp)) {
-                    val stroke = 1.5.dp.toPx()
-                    val r = size.minDimension / 2 - 2.dp.toPx()
-                    when {
-                        running == i -> {
-                            drawCircle(grey.copy(alpha = 0.5f), r, style = Stroke(stroke))
-                            drawArc(
-                                c.content,
-                                startAngle = spin - 90f,
-                                sweepAngle = 42f,
-                                useCenter = false,
-                                topLeft = Offset(size.width / 2 - r, size.height / 2 - r),
-                                size = Size(r * 2, r * 2),
-                                style = Stroke(3.dp.toPx(), cap = StrokeCap.Round),
-                            )
-                        }
-                        done -> drawCircle(grey.copy(alpha = 0.4f), r, style = Stroke(stroke))
-                        else -> drawCircle(grey, r, style = Stroke(stroke))
-                    }
-                }
+                )
             }
         }
     }
@@ -783,10 +807,10 @@ private fun HowView(vm: ListViewModel) {
 private fun HowStep(i: Int) {
     listOf(
         "1 · Begin" to "Press and hold the stone to start a $DAYS-day journey.",
-        "2 · Choose" to "Each morning, write $THINGS simple things to do today.",
-        "3 · Start" to "Touch the circle beside one and start. After 5 minutes it beeps and the box is checked, " +
-            "finished or not. You can also check it yourself.",
-        "4 · Complete" to "Check all $THINGS and the day is complete. After $DAYS days, you'll see your whole journey.",
+        "2 · Choose" to "Each morning, touch the stone and write $THINGS simple things to do today.",
+        "3 · Start" to "Press and hold a box, and start. It fills over 5 minutes, then beeps and checks itself, " +
+            "finished or not. Tap it to check it sooner; hold it to start over.",
+        "4 · Complete" to "Check all $THINGS and the stone fills with light. After $DAYS days, you'll see your whole journey.",
     ).drop(i).take(1).forEach { (head, body) ->
         LightText(text = head, variant = LightTextVariant.Subheading, modifier = Modifier.padding(top = 14.dp))
         LightText(text = body, variant = LightTextVariant.Copy, color = infoGrey(), modifier = Modifier.padding(top = 3.dp))
