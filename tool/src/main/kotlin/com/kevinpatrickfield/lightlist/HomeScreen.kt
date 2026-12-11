@@ -50,7 +50,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,7 +96,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.1"
+private const val APP_VERSION = "0.2"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -231,6 +233,31 @@ private fun DaysRow(
     }
 }
 
+/* ---------------- the referent stone: shown only when a day is complete ---------------- */
+
+/** referent's symbol: the stone's outline, in a 700 x 950 design space */
+private const val STONE_PATH =
+    "M350 8C258 8 196 18 160 40C104 78 22 196 6 300C0 342 12 386 30 432C82 566 196 774 268 900" +
+        "C302 952 398 952 432 900C504 774 618 566 670 432C688 386 700 342 694 300C678 196 596 78 540 40" +
+        "C504 18 442 8 350 8Z"
+
+private val STONE_W = 100.dp
+
+/** the stone, drawn in one thin white line, its window empty and white like referent's on a complete day */
+@Composable
+private fun Stone(modifier: Modifier = Modifier) {
+    val c = LightThemeTokens.colors
+    val base = remember { PathParser().parsePathString(STONE_PATH).toPath() }
+    Canvas(modifier.width(STONE_W).height(STONE_W * 950f / 700f)) {
+        val w = 1.5.dp.toPx()
+        val k = size.width / 700f
+        val outline = Path().apply { addPath(base) }
+        outline.transform(Matrix().apply { scale(k, k) })
+        drawPath(outline, c.content, style = Stroke(w))
+        drawCircle(c.content, 128f * k - w / 2, Offset(350f * k, 370f * k), style = Stroke(w))
+    }
+}
+
 /* ---------------- the opening: hold the one circle to begin a journey ---------------- */
 
 @Composable
@@ -323,8 +350,10 @@ private fun DayView(vm: ListViewModel, version: Int) {
     val running by vm.running.collectAsState()
     val justBegan by vm.justBegan.collectAsState()
 
-    // when the fifth thing is done, the list fades, the days come down to the middle, and today fills in
+    // when the fifth thing is done, the list fades, the referent stone appears in the middle,
+    // the days come down beneath it, and today fills in. The stone shows only on a complete day.
     val listAlpha = remember { Animatable(if (complete || justBegan) 0f else 1f) }
+    val stoneAlpha = remember { Animatable(if (complete) 1f else 0f) }
     val down = remember { Animatable(if (complete) 1f else 0f) }
     val todayFill = remember { Animatable(if (complete) 1f else 0f) }
     LaunchedEffect(justBegan) {
@@ -337,10 +366,12 @@ private fun DayView(vm: ListViewModel, version: Int) {
         if (complete && down.value < 1f) {
             delay(700)
             listAlpha.animateTo(0f, tween(1400))
+            launch { stoneAlpha.animateTo(1f, tween(2400)) }
             down.animateTo(1f, tween(1800, easing = FastOutSlowInEasing))
             todayFill.animateTo(1f, tween(1600, easing = FastOutSlowInEasing))
         } else if (!complete) {
             down.snapTo(0f)
+            stoneAlpha.snapTo(0f)
             todayFill.snapTo(0f)
             if (!vm.justBegan.value) listAlpha.snapTo(1f)
         }
@@ -366,7 +397,17 @@ private fun DayView(vm: ListViewModel, version: Int) {
             .then(if (running != null) Modifier.keepScreenOn() else Modifier),
     ) {
         val mid = maxHeight / 2
-        val cy = TOP_ROW + (mid - TOP_ROW) * down.value
+        val stoneY = mid - STONE_W * 950f / 700f / 4
+        val restY = stoneY + STONE_W * 950f / 700f / 2 + 52.dp
+        val cy = TOP_ROW + (restY - TOP_ROW) * down.value
+        if (stoneAlpha.value > 0f) {
+            Stone(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = stoneY - STONE_W * 950f / 700f / 2)
+                    .alpha(stoneAlpha.value),
+            )
+        }
         DaysRow(
             complete = List(DAYS) { j.completeAt(it) },
             today = today,

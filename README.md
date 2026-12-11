@@ -4,7 +4,7 @@ Five simple things a day, for the Light Phone III.
 
 Each morning, write 5 simple things to do today. Touch the circle beside one and begin: a short
 line circles it, and after 5 minutes a bell rings and the box is checked, finished or not. You can
-also check a box yourself. Check all 5 and the day is complete. Ten days make a journey, and at the
+also check a box yourself. Check all 5 and the day is complete, and the referent stone appears. Ten days make a journey, and at the
 end you see all of it: every day and every thing you chose.
 
 The goal isn't to finish. It's to choose, and to begin.
