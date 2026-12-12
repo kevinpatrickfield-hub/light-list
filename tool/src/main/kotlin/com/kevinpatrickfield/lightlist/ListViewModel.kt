@@ -105,11 +105,11 @@ class ListViewModel(
     private fun active() = journal.start != null && !journal.closed && !journal.completeToday()
 
     /**
-     * The day's list can be written until it's set. Before a journey, writing the first list is how it begins
-     * (once the "?" pages have been seen).
+     * The day's list can be written until it's set. Before a journey, writing the first list is how it begins.
+     * Nothing waits on the "?" pages: the white "?" only invites.
      */
     private fun canWrite() = !journal.closed && !journal.setToday() &&
-        (if (journal.start == null) journal.seenHow else active())
+        (journal.start == null || active())
 
     /** The stone glides from the centre to its place once each time the tool opens. */
     var introShown = false

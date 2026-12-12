@@ -1,8 +1,8 @@
 [tool]
 id = "com.kevinpatrickfield.lightlist"
 label = "referent · begin"
-versionCode = 19
-versionName = "0.19.0"
+versionCode = 20
+versionName = "0.20.0"
 permissions = []
 capabilities = []
 # for the LightOS emulator, use the line below and build with -DlightSdk.allowAltServerPackage=true
