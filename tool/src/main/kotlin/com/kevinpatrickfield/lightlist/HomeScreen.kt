@@ -106,7 +106,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.17"
+private const val APP_VERSION = "0.18"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -404,10 +404,10 @@ private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fi
         val r = 128f * k
         // begin's stone has no window circle: its mark is the 3 lines alone
         // begin's mark: 3 lines in the window, grey until the day is set; held, they fill white one at a time
-        val lw = 16f * k
-        listOf(318f, 370f, 422f).forEachIndexed { n, y ->
-            val x1 = 270f * k
-            val x2 = 430f * k
+        val lw = 25f * k
+        listOf(279f, 370f, 461f).forEachIndexed { n, y ->
+            val x1 = 210f * k
+            val x2 = 490f * k
             val f = if (linesLit) 1f else (lines * 3f - n).coerceIn(0f, 1f)
             drawLine(c.contentSecondary, Offset(x1, y * k), Offset(x2, y * k), lw, StrokeCap.Round)
             if (f > 0f) drawLine(c.content, Offset(x1, y * k), Offset(x1 + (x2 - x1) * f, y * k), lw, StrokeCap.Round)
