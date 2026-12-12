@@ -29,6 +29,8 @@ class Journal(
     var run: Run? = null,
     /** the name in the bottom-right corner was tapped away (a tap on the corner brings it back) */
     var nameHidden: Boolean = false,
+    /** the days whose list has been set (held into place): after that, the list can't be changed */
+    val set: MutableSet<LocalDate> = mutableSetOf(),
 ) {
     fun today(): LocalDate = LocalDate.now().plusDays(dayOffset.toLong())
 
@@ -46,6 +48,9 @@ class Journal(
 
     fun allWritten(list: List<Item>) = list.size == THINGS && list.all { it.text.isNotBlank() }
 
+    /** Today's list has been held into place: it can be started, and no longer changed. */
+    fun setToday(): Boolean = today() in set
+
     fun doneCount(i: Int): Int = dateAt(i)?.let { d -> lists[d]?.count { it.done } } ?: 0
 
     fun completeAt(i: Int): Boolean = doneCount(i) >= THINGS
@@ -62,6 +67,7 @@ class Journal(
     fun beginAnother() {
         start = null
         lists.clear()
+        set.clear()
         closed = false
         run = null
         number += 1
@@ -91,6 +97,7 @@ class Journal(
             l.put(d.toString(), a)
         }
         o.put("lists", l)
+        o.put("set", JSONArray().apply { set.forEach { put(it.toString()) } })
         return o.toString()
     }
 
@@ -114,6 +121,13 @@ class Journal(
                         Item(x.optString("t", ""), x.optBoolean("d", false), x.optBoolean("m", false))
                     }
                 }
+            }
+            val s = o.optJSONArray("set")
+            if (s != null) {
+                for (k in 0 until s.length()) j.set.add(LocalDate.parse(s.getString(k)))
+            } else {
+                // from before v0.14: a list already written counts as set
+                j.lists.forEach { (date, list) -> if (j.allWritten(list)) j.set.add(date) }
             }
             return j
         }

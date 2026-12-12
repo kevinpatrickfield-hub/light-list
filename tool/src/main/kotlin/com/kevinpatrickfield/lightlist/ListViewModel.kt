@@ -104,9 +104,12 @@ class ListViewModel(
 
     private fun active() = journal.start != null && !journal.closed && !journal.completeToday()
 
-    /** A tap on a line: write it, or change it while it hasn't been checked or started. */
+    /** The stone glides from the centre to its place once each time the tool opens. */
+    var introShown = false
+
+    /** A tap on a line: write it, or change it until the list is set. */
     fun edit(i: Int) {
-        if (!active()) return
+        if (!active() || journal.setToday()) return
         val item = journal.todayList()[i]
         if (item.done || _running.value == i) return
         // before the list is whole, lines are written in order: a tap anywhere opens the first empty one
@@ -129,6 +132,16 @@ class ListViewModel(
         changed()
     }
 
+    /** Holding the stone sets the written list: from now on it can be started, and not changed. */
+    fun canSet(): Boolean = active() && !journal.setToday() && journal.allWritten(journal.todayList())
+
+    fun setList() {
+        if (!canSet()) return
+        journal.set.add(journal.today())
+        vibrator.vibrate(250.milliseconds)
+        changed()
+    }
+
     /* ---------------- doing ---------------- */
 
     /**
@@ -137,7 +150,7 @@ class ListViewModel(
      * Only one fills at a time.
      */
     fun holdBox(i: Int) {
-        if (!active()) return
+        if (!active() || !journal.setToday()) return
         val list = journal.editToday()
         if (!journal.allWritten(list)) return
         val cur = _running.value
@@ -176,7 +189,7 @@ class ListViewModel(
 
     /** whether a hold on this box would do something, so the screen only draws the hold where it counts */
     fun canHold(i: Int): Boolean {
-        if (!active()) return false
+        if (!active() || !journal.setToday()) return false
         val list = journal.todayList()
         if (!journal.allWritten(list)) return false
         val cur = _running.value
