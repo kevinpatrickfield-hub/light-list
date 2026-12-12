@@ -1,6 +1,7 @@
 package com.kevinpatrickfield.lightlist
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -105,7 +106,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.14"
+private const val APP_VERSION = "0.15"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -559,6 +560,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
                             done = dones[i],
                             written = written,
                             draft = written && !j.setToday(),
+                            setHold = setHold,
                             running = running,
                             progress = if (running == i) progress else 0f,
                             empty = i == firstEmpty,
@@ -591,7 +593,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
  * see the same object and skip redrawing (the bug in v0.6, where written lines didn't appear).
  */
 @Composable
-private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, written: Boolean, draft: Boolean, running: Int?, progress: Float, empty: Boolean) {
+private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, written: Boolean, draft: Boolean, setHold: Animatable<Float, AnimationVector1D>, running: Int?, progress: Float, empty: Boolean) {
     val c = LightThemeTokens.colors
     val grey = c.contentSecondary
     val hold = remember { Animatable(0f) }
@@ -609,10 +611,27 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
             .fillMaxWidth()
             .height(BAR_H)
             .alpha(if (running != null && running != i) 0.35f else 1f)
-            .pointerInput(written, done, running, text) {
+            .pointerInput(written, done, running, text, draft) {
                 detectTapGestures(onPress = {
                     val pressed = System.currentTimeMillis()
                     var fired = false
+                    // a written list that isn't set yet: holding any bar sets all 5, their outlines drawing together
+                    if (draft && vm.canSet()) {
+                        val job = scope.launch {
+                            setHold.snapTo(0f)
+                            setHold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
+                            fired = true
+                            vm.setList()
+                            setHold.snapTo(0f)
+                        }
+                        val up = tryAwaitRelease()
+                        if (!fired) {
+                            job.cancel()
+                            scope.launch { setHold.animateTo(0f, tween(300)) }
+                            if (up && System.currentTimeMillis() - pressed < TAP_MS) vm.edit(i)
+                        }
+                        return@detectTapGestures
+                    }
                     val job = if (vm.canHold(i)) scope.launch {
                         hold.snapTo(0f)
                         hold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
@@ -636,7 +655,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
             }
             .then(
                 if (draft) {
-                    // written but not yet set: a dashed outline, the words grey, until the stone is held
+                    // written but not yet set: a dashed outline, the words grey, until the list is held
                     Modifier.drawBehind {
                         val w = 1.5.dp.toPx()
                         drawRoundRect(
@@ -653,7 +672,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
             )
             .drawBehind {
                 // the hold: the outline draws from the left edge across to the right; on a filling bar it draws back
-                val drawn = if (running == i) (if (hold.value > 0f) 1f - hold.value else 0f) else hold.value
+                val drawn = if (draft) setHold.value else if (running == i) (if (hold.value > 0f) 1f - hold.value else 0f) else hold.value
                 if (drawn > 0f) {
                     val bw = 3.dp.toPx()
                     val l = bw / 2
@@ -889,7 +908,7 @@ private fun HowView(vm: ListViewModel) {
 private fun HowStep(i: Int) {
     listOf(
         "1 · Begin" to "Press and hold the stone to start a $DAYS-day journey.",
-        "2 · Choose" to "Each morning, touch the stone and write $THINGS simple things to do today. Then hold the stone to set them. Once set, they stay.",
+        "2 · Choose" to "Each morning, touch the stone and write $THINGS simple things to do today. Then press and hold the list to set it. Once set, it stays.",
         "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
         "4 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
