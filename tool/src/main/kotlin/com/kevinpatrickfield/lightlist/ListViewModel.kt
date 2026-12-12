@@ -104,12 +104,19 @@ class ListViewModel(
 
     private fun active() = journal.start != null && !journal.closed && !journal.completeToday()
 
+    /**
+     * The day's list can be written until it's set. Before a journey, writing the first list is how it begins
+     * (once the "?" pages have been seen).
+     */
+    private fun canWrite() = !journal.closed && !journal.setToday() &&
+        (if (journal.start == null) journal.seenHow else active())
+
     /** The stone glides from the centre to its place once each time the tool opens. */
     var introShown = false
 
     /** A tap on a line: write it, or change it until the list is set. */
     fun edit(i: Int) {
-        if (!active() || journal.setToday()) return
+        if (!canWrite()) return
         val item = journal.todayList()[i]
         if (item.done || _running.value == i) return
         // before the list is whole, lines are written in order: a tap anywhere opens the first empty one
@@ -125,18 +132,25 @@ class ListViewModel(
             return
         }
         val list = journal.editToday()
+        // a list already whole is being read through again before it's set: NEXT goes on to the following line
+        val wasWhole = journal.allWritten(list)
         list[i].text = text.trim().replace('\n', ' ').take(ITEM_MAX)
-        val next = list.indexOfFirst { it.text.isBlank() }
+        val next = if (wasWhole) (if (i + 1 < THINGS) i + 1 else -1) else list.indexOfFirst { it.text.isBlank() }
         _editing.value = if (next >= 0) next else null
         if (next < 0) vibrator.vibrate(120.milliseconds)
         changed()
     }
 
     /** Holding the stone sets the written list: from now on it can be started, and not changed. */
-    fun canSet(): Boolean = active() && !journal.setToday() && journal.allWritten(journal.todayList())
+    fun canSet(): Boolean = canWrite() && journal.allWritten(journal.todayList())
 
+    /** Holding the stone sets the day: the first time, it also begins the journey. */
     fun setList() {
         if (!canSet()) return
+        if (journal.start == null) {
+            journal.start = journal.today()
+            journal.closed = false
+        }
         journal.set.add(journal.today())
         vibrator.vibrate(250.milliseconds)
         changed()
@@ -261,7 +275,7 @@ class ListViewModel(
         _version.value += 1
     }
     fun fillToday() {
-        if (!active()) return
+        if (!canWrite()) return
         val list = journal.editToday()
         list.forEachIndexed { k, it -> if (it.text.isBlank()) it.text = SAMPLE[k] }
         _testMenu.value = false

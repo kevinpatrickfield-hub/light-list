@@ -106,10 +106,13 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.15"
+private const val APP_VERSION = "0.16"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
+
+/** the hold that sets the day: the stone's 3 lines fill one at a time */
+private const val LINES_MS = 3600
 
 /** the hold on a box that starts its 5 minutes (or empties or unchecks it): the same as a sit's hold in referent */
 private const val HOLD_MS = 3000
@@ -180,7 +183,6 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
             ) {
                 when {
                     j.closed -> ReviewView(viewModel, version)
-                    j.start == null -> BeginView(viewModel, version)
                     else -> DayView(viewModel, version)
                 }
                 if (!j.closed) {
@@ -264,8 +266,8 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
 
 /**
  * The stone sits to the left of the days, the same height as their 3 rows; the bars below; spread evenly above the
- * corners. [place] moves the stone: at 0 it rests in the middle of the screen, a little larger; at 1 it's in its
- * place beside the days. [rest] fades the days and the bars in.
+ * corners. [place] moves the stone: at 0 it rests in the middle of the screen, larger, with a faint shadow
+ * beneath; at 1 it's in its place beside the days. [rest] fades the bars in.
  */
 @Composable
 private fun Layout(
@@ -275,6 +277,7 @@ private fun Layout(
     place: Float = 1f,
     rest: Float = 1f,
 ) {
+    val grey = LightThemeTokens.colors.contentSecondary
     var screen by remember { mutableStateOf(Offset.Zero) }
     var slot by remember { mutableStateOf(Offset.Zero) }
     Box(
@@ -303,14 +306,33 @@ private fun Layout(
                             val away = 1f - place
                             translationX = (screen.x - slot.x) * away
                             translationY = (screen.y - slot.y) * away
-                            scaleX = 1f + 0.5f * away
-                            scaleY = 1f + 0.5f * away
+                            scaleX = 1f + 0.8f * away
+                            scaleY = 1f + 0.8f * away
                         },
                 ) { stone() }
                 Spacer(Modifier.width(10.dp))
-                Box(Modifier.alpha(rest)) { days() }
+                days()
             }
             Box(Modifier.fillMaxWidth().padding(horizontal = BAR_SIDE).alpha(rest)) { bars() }
+        }
+        // a faint shadow beneath the stone while it rests in the middle: a quiet sign that it can be touched
+        if (place < 1f) {
+            Canvas(
+                Modifier
+                    .align(Alignment.Center)
+                    .offset(y = 84.dp)
+                    .width(78.dp)
+                    .height(14.dp)
+                    .alpha(1f - place),
+            ) {
+                drawOval(
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        listOf(grey.copy(alpha = 0.45f), grey.copy(alpha = 0f)),
+                        center = Offset(size.width / 2, size.height / 2),
+                        radius = size.width / 2,
+                    ),
+                )
+            }
         }
     }
 }
@@ -369,7 +391,7 @@ private val STONE_W = 52.dp
  * [fill] (0..1) fills the window with light (a complete day); [hold] (0..1) draws a bold ring just inside the window.
  */
 @Composable
-private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fill: Float = 0f, hold: Float = 0f, holdAlpha: Float = 1f) {
+private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fill: Float = 0f, hold: Float = 0f, holdAlpha: Float = 1f, lines: Float = 0f, linesLit: Boolean = false) {
     val c = LightThemeTokens.colors
     val base = remember { PathParser().parsePathString(STONE_PATH).toPath() }
     Canvas(modifier.width(STONE_W).height(STONE_W * 950f / 700f)) {
@@ -381,6 +403,15 @@ private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fi
         val wc = Offset(350f * k, 370f * k)
         val r = 128f * k
         drawCircle(if (windowWhite) c.content else c.contentSecondary, r - w / 2, wc, style = Stroke(w))
+        // begin's mark: 3 lines in the window, grey until the day is set; held, they fill white one at a time
+        val lw = 13f * k
+        listOf(332f, 370f, 408f).forEachIndexed { n, y ->
+            val x1 = 292f * k
+            val x2 = 408f * k
+            val f = if (linesLit) 1f else (lines * 3f - n).coerceIn(0f, 1f)
+            drawLine(c.contentSecondary, Offset(x1, y * k), Offset(x2, y * k), lw, StrokeCap.Round)
+            if (f > 0f) drawLine(c.content, Offset(x1, y * k), Offset(x1 + (x2 - x1) * f, y * k), lw, StrokeCap.Round)
+        }
         // the light sits just inside the window's outline, leaving a thin dark ring, as in referent
         if (fill > 0f) drawCircle(c.content.copy(alpha = fill), (r - 2.5.dp.toPx()) * (0.6f + 0.4f * fill), wc)
         if (hold > 0f) {
@@ -409,68 +440,6 @@ private fun EmptyBars(alpha: Float) {
     }
 }
 
-/* ---------------- the opening: hold to begin a journey ---------------- */
-
-@Composable
-private fun BeginView(vm: ListViewModel, version: Int) {
-    val hold = remember { Animatable(0f) }
-    val ringOut = remember { Animatable(1f) }
-    val wave = remember { Animatable(0f) }
-    val first = remember { Animatable(0f) }
-    val bars = remember { Animatable(0f) }
-    val place = remember { Animatable(0f) }
-    var starting by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    Box(
-        Modifier
-            .fillMaxSize()
-            .pointerInput(version) {
-                detectTapGestures(
-                    onPress = {
-                        // before the "?" pages have been seen, nothing responds: the white "?" is the way in
-                        if (starting || !vm.journal.seenHow) return@detectTapGestures
-                        val job = scope.launch {
-                            hold.snapTo(0f)
-                            hold.animateTo(1f, tween(BEGIN_HOLD_MS, easing = LinearEasing))
-                            starting = true
-                            // runs on its own, so letting go doesn't stop it
-                            scope.launch {
-                                // the stone glides from the middle to its place; the days fade in beside it, a slow
-                                // wave from day 1, while the ring stays bold; day 1 opens white and the ring fades;
-                                // then the 5 empty bars appear
-                                vm.introShown = true
-                                place.animateTo(1f, tween(1200, easing = FastOutSlowInEasing))
-                                wave.animateTo(DAYS + WAVE - 1f, tween(4200, easing = LinearEasing))
-                                delay(200)
-                                launch { ringOut.animateTo(0f, tween(1400)) }
-                                first.animateTo(1f, tween(900))
-                                bars.animateTo(1f, tween(1400))
-                                vm.beginJourney()
-                            }
-                        }
-                        tryAwaitRelease()
-                        job.cancel()
-                        if (!starting) scope.launch { hold.animateTo(0f, tween(300)) }
-                    },
-                )
-            },
-    ) {
-        Layout(
-            stone = { Stone(windowWhite = false, hold = hold.value, holdAlpha = if (starting) ringOut.value else 1f, modifier = Modifier.padding(12.dp)) },
-            days = {
-                DaysRow(
-                    complete = List(DAYS) { false },
-                    today = -1,
-                    alphas = List(DAYS) { waveAt(wave.value, it) },
-                    whiteFirst = first.value,
-                )
-            },
-            bars = { EmptyBars(bars.value) },
-            place = place.value,
-        )
-    }
-}
-
 /* ---------------- the day ---------------- */
 
 @Composable
@@ -479,28 +448,39 @@ private fun DayView(vm: ListViewModel, version: Int) {
     val today = j.dayIndex()
     val list = j.todayList()
     val complete = j.completeToday()
-    val empty = list.all { it.text.isBlank() }
     val running by vm.running.collectAsState()
     LaunchedEffect(Unit) { vm.beganShown() }
 
-    // each time the tool opens, the stone rests in the middle, then glides to its place, and the rest fades in
-    val place = remember { Animatable(if (vm.introShown) 1f else 0f) }
-    val rest = remember { Animatable(if (vm.introShown) 1f else 0f) }
-    LaunchedEffect(Unit) {
-        if (!vm.introShown) {
+    // Until the day is set, the stone rests alone in the middle. A tap anywhere writes the 5 things; a hold
+    // anywhere fills the stone's 3 lines, one at a time, and sets them (the first time, it begins the journey).
+    // Then the stone moves up, the days appear beside it, then the day's 5. Once set, each time the tool opens
+    // the stone rests in the middle a moment, then glides to its place.
+    val placed = j.start != null && j.setToday()
+    val shown = placed && vm.introShown
+    val place = remember { Animatable(if (shown) 1f else 0f) }
+    val wave = remember { Animatable(if (shown) DAYS + WAVE else 0f) }
+    val barsIn = remember { Animatable(if (shown) 1f else 0f) }
+    val lineHold = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(placed) {
+        if (placed) {
+            if (place.value < 1f) {
+                if (!vm.introShown) delay(600)
+                place.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+            }
             vm.introShown = true
-            delay(600)
-            place.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
-            rest.animateTo(1f, tween(800))
+            if (wave.value < DAYS + WAVE) wave.animateTo(DAYS + WAVE, tween(1800, easing = LinearEasing))
+            if (barsIn.value < 1f) barsIn.animateTo(1f, tween(900))
+            lineHold.snapTo(0f)
+        } else {
+            vm.introShown = true
+            place.snapTo(0f)
+            wave.snapTo(0f)
+            barsIn.snapTo(0f)
         }
     }
 
-    // once the 5 are written, holding the stone sets them: the ring draws in the window, as in referent
-    val setHold = remember { Animatable(0f) }
-    val stoneScope = rememberCoroutineScope()
-
-    // each day begins with the 5 bars empty: a tap on the stone (or a bar) opens the writing. When the fifth is
-    // done, today's dot fills in. The stone stays as it is: it's the symbol, not a meter.
+    // when the fifth is done, today's dot fills in. The stone stays as it is: it's the symbol, not a meter.
     val todayFill = remember { Animatable(if (complete) 1f else 0f) }
     LaunchedEffect(complete, today) {
         if (complete && todayFill.value < 1f) {
@@ -530,44 +510,42 @@ private fun DayView(vm: ListViewModel, version: Int) {
     Box(
         Modifier
             .fillMaxSize()
-            .then(if (running != null) Modifier.keepScreenOn() else Modifier),
+            .then(if (running != null) Modifier.keepScreenOn() else Modifier)
+            .then(
+                if (placed) Modifier else Modifier.pointerInput(version) {
+                    detectTapGestures(onPress = {
+                        val pressed = System.currentTimeMillis()
+                        var fired = false
+                        val job = if (vm.canSet()) scope.launch {
+                            lineHold.snapTo(0f)
+                            lineHold.animateTo(1f, tween(LINES_MS, easing = LinearEasing))
+                            fired = true
+                            vm.setList()
+                        } else null
+                        val up = tryAwaitRelease()
+                        if (!fired) {
+                            job?.cancel()
+                            if (job != null) scope.launch { lineHold.animateTo(0f, tween(400)) }
+                            if (up && System.currentTimeMillis() - pressed < TAP_MS) vm.edit(0)
+                        }
+                    })
+                },
+            ),
     ) {
         Layout(
             stone = {
-                Box(
-                    Modifier
-                        .pointerInput(written, version) {
-                            detectTapGestures(onPress = {
-                                val pressed = System.currentTimeMillis()
-                                val job = if (vm.canSet()) stoneScope.launch {
-                                    setHold.snapTo(0f)
-                                    setHold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
-                                    vm.setList()
-                                    setHold.animateTo(0f, tween(900))
-                                } else null
-                                val up = tryAwaitRelease()
-                                if (setHold.value < 1f) {
-                                    job?.cancel()
-                                    if (job != null) stoneScope.launch { setHold.animateTo(0f, tween(300)) }
-                                }
-                                if (up && System.currentTimeMillis() - pressed < TAP_MS && !written) vm.edit(0)
-                            })
-                        }
-                        .padding(12.dp),
-                ) {
-                    Stone(windowWhite = false, hold = setHold.value)
-                }
+                Stone(windowWhite = false, lines = lineHold.value, linesLit = placed, modifier = Modifier.padding(12.dp))
             },
             days = {
                 DaysRow(
                     complete = completes,
                     today = today,
+                    alphas = List(DAYS) { waveAt(wave.value, it) },
                     todayFill = todayFill.value,
                 )
             },
             bars = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(BAR_GAP)) {
-                    val firstEmpty = texts.indexOfFirst { it.isBlank() }
                     texts.forEachIndexed { i, text ->
                         ItemRow(
                             vm = vm,
@@ -575,17 +553,17 @@ private fun DayView(vm: ListViewModel, version: Int) {
                             text = text,
                             done = dones[i],
                             written = written,
-                            draft = written && !j.setToday(),
-                            setHold = setHold,
+                            draft = false,
+                            setHold = lineHold,
                             running = running,
                             progress = if (running == i) progress else 0f,
-                            empty = i == firstEmpty,
+                            empty = false,
                         )
                     }
                 }
             },
             place = place.value,
-            rest = rest.value,
+            rest = barsIn.value,
         )
         if (vm.shortTimers) {
             LightText(
@@ -923,8 +901,8 @@ private fun HowView(vm: ListViewModel) {
 @Composable
 private fun HowStep(i: Int) {
     listOf(
-        "1 · Begin" to "Press and hold the stone to start a $DAYS-day journey.",
-        "2 · Choose" to "Each morning, touch the stone and write $THINGS simple things to do today. Then press and hold the list to set it. Once set, it stays.",
+        "1 · Choose" to "Each morning, touch the screen and write $THINGS simple things to do today.",
+        "2 · Begin" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set.",
         "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
         "4 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
