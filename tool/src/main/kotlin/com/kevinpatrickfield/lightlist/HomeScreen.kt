@@ -106,7 +106,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.18"
+private const val APP_VERSION = "0.19"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -480,6 +480,12 @@ private fun DayView(vm: ListViewModel, version: Int) {
         }
     }
 
+    // if the hold came first and the writing was closed before the 5 were written, the lines go grey again
+    val editing by vm.editing.collectAsState()
+    LaunchedEffect(editing, placed) {
+        if (editing == null && !placed && lineHold.value > 0f && !lineHold.isRunning) lineHold.animateTo(0f, tween(400))
+    }
+
     // when the fifth is done, today's dot fills in. The stone stays as it is: it's the symbol, not a meter.
     val todayFill = remember { Animatable(if (complete) 1f else 0f) }
     LaunchedEffect(complete, today) {
@@ -516,11 +522,11 @@ private fun DayView(vm: ListViewModel, version: Int) {
                     detectTapGestures(onPress = {
                         val pressed = System.currentTimeMillis()
                         var fired = false
-                        val job = if (vm.canSet()) scope.launch {
+                        val job = if (vm.canBegin()) scope.launch {
                             lineHold.snapTo(0f)
                             lineHold.animateTo(1f, tween(LINES_MS, easing = LinearEasing))
                             fired = true
-                            vm.setList()
+                            vm.beginDay()
                         } else null
                         val up = tryAwaitRelease()
                         if (!fired) {
@@ -902,7 +908,7 @@ private fun HowView(vm: ListViewModel) {
 private fun HowStep(i: Int) {
     listOf(
         "1 · Choose" to "Each morning, touch the screen and write $THINGS simple things to do today.",
-        "2 · Begin" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set.",
+        "2 · Begin" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set. (You can also hold first, then write.)",
         "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
         "4 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",

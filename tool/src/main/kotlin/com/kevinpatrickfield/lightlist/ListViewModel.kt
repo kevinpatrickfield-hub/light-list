@@ -129,6 +129,8 @@ class ListViewModel(
         val i = _editing.value ?: return
         if (text == null || text.isBlank()) {
             _editing.value = null
+            beginAfterWriting = false
+            _version.value += 1
             return
         }
         val list = journal.editToday()
@@ -139,10 +141,32 @@ class ListViewModel(
         _editing.value = if (next >= 0) next else null
         if (next < 0) vibrator.vibrate(120.milliseconds)
         changed()
+        if (next < 0 && beginAfterWriting) {
+            beginAfterWriting = false
+            setList()
+        }
     }
 
     /** Holding the stone sets the written list: from now on it can be started, and not changed. */
     fun canSet(): Boolean = canWrite() && journal.allWritten(journal.todayList())
+
+    /** A hold anywhere can begin the day whenever the list can still be written: it needn't be written yet. */
+    fun canBegin(): Boolean = canWrite()
+
+    /** set when the hold came before the writing: the day begins as soon as the fifth line is written */
+    private var beginAfterWriting = false
+
+    /** The hold that begins the day: sets a whole list at once, or opens the writing and sets it when it's whole. */
+    fun beginDay() {
+        if (!canBegin()) return
+        if (journal.allWritten(journal.todayList())) {
+            setList()
+        } else {
+            beginAfterWriting = true
+            vibrator.vibrate(120.milliseconds)
+            edit(0)
+        }
+    }
 
     /** Holding the stone sets the day: the first time, it also begins the journey. */
     fun setList() {
