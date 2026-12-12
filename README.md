@@ -3,12 +3,11 @@
 Five simple things a day, for the Light Phone III.
 
 Each morning, touch the stone and write 5 simple things to do today. Each thing is its own bar,
-along the bottom of the screen, under the stone and the days.
+beneath the stone and the days.
 Press and hold one and begin: its outline draws from left to right, then it fills slowly with grey
 over 5 minutes, beeps, and stays grey, finished or not. Tap it to finish sooner; hold it to start over.
-When all 5 are done, the stone's window fills with light and today's dot turns white. Fourteen days,
-in two rows of seven, make a journey, and at the end you see all of it: a dot for every thing,
-and the list of everything you did.
+When all 5 are done, today's dot fills in. Twenty-one days, in three rows of seven beside the stone,
+make a journey, and at the end you see all of it: a dot for every thing, and the list of everything you did.
 
 The goal isn't to finish. It's to choose, and to begin.
 

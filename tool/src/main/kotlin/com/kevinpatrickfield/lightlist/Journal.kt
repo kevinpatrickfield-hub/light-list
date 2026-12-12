@@ -6,7 +6,7 @@ import java.io.File
 import java.time.LocalDate
 
 /** The journey's length in days. Change it here; everything else follows, the "?" pages too. */
-const val DAYS = 14
+const val DAYS = 21
 
 /** Simple things a day. */
 const val THINGS = 5

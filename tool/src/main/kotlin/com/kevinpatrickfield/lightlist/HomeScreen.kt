@@ -101,7 +101,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.12"
+private const val APP_VERSION = "0.13"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -128,9 +128,9 @@ private fun waveAt(front: Float, i: Int): Float {
     return x * x * (3f - 2f * x)
 }
 
-/** the day dots: their size and the space between their centres; 14 days sit in 2 rows of 7 */
+/** the day dots: their size and the space between their centres; 21 days sit in 3 rows of 7 */
 private val DOT = 17.dp
-private val DOT_STEP = 28.dp
+private val DOT_STEP = 26.dp
 private val PER_ROW = if (DAYS % 7 == 0) 7 else DAYS
 private val DAY_ROWS = (DAYS + PER_ROW - 1) / PER_ROW
 
@@ -239,9 +239,9 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
     }
 }
 
-/* ---------------- the screen: the stone at the top, the days beneath it, the 5 bars at the bottom ---------------- */
+/* ---------------- the screen: the stone beside the days at the top, the 5 bars beneath ---------------- */
 
-/** the three parts spread evenly down the screen, above the corners, so nothing sits heavy at one end */
+/** the stone sits to the left of the days, the same height as their 3 rows; the bars below; spread evenly above the corners */
 @Composable
 private fun Layout(stone: @Composable () -> Unit, days: @Composable () -> Unit, bars: @Composable () -> Unit) {
     Column(
@@ -251,8 +251,11 @@ private fun Layout(stone: @Composable () -> Unit, days: @Composable () -> Unit, 
         verticalArrangement = Arrangement.SpaceEvenly,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        stone()
-        days()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            stone()
+            Spacer(Modifier.width(10.dp))
+            days()
+        }
         Box(Modifier.fillMaxWidth().padding(horizontal = BAR_SIDE)) { bars() }
     }
 }
@@ -421,19 +424,22 @@ private fun DayView(vm: ListViewModel, version: Int) {
     LaunchedEffect(Unit) { vm.beganShown() }
 
     // each day begins with the 5 bars empty: a tap on the stone (or a bar) opens the writing. When the fifth is
-    // done, the stone's window fills with light and today's dot fills in.
-    val light = remember { Animatable(if (complete) 1f else 0f) }
+    // done, today's dot fills in. The stone stays as it is: it's the symbol, not a meter.
     val todayFill = remember { Animatable(if (complete) 1f else 0f) }
     LaunchedEffect(complete, today) {
-        if (complete && light.value < 1f) {
+        if (complete && todayFill.value < 1f) {
             delay(900)
-            light.animateTo(1f, tween(2400, easing = FastOutSlowInEasing))
             todayFill.animateTo(1f, tween(1400, easing = FastOutSlowInEasing))
         } else if (!complete) {
-            light.snapTo(0f)
             todayFill.snapTo(0f)
         }
     }
+    // plain values, read fresh each time: the list is changed in place, so the bars must not hold on to it
+    // (the v0.11 bug, where written lines didn't show until a bar was started)
+    val texts = list.map { it.text }
+    val dones = list.map { it.done }
+    val completes = List(DAYS) { j.completeAt(it) }
+    val written = j.allWritten(list)
 
     // the running bar fills from the left over the 5 minutes
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -452,27 +458,27 @@ private fun DayView(vm: ListViewModel, version: Int) {
     ) {
         Layout(
             stone = {
-                Box(Modifier.lightClickable(enabled = empty && !complete) { vm.edit(0) }.padding(12.dp)) {
-                    Stone(windowWhite = complete, fill = light.value)
+                Box(Modifier.lightClickable(enabled = !written) { vm.edit(0) }.padding(12.dp)) {
+                    Stone(windowWhite = false)
                 }
             },
             days = {
                 DaysRow(
-                    complete = List(DAYS) { j.completeAt(it) },
+                    complete = completes,
                     today = today,
                     todayFill = todayFill.value,
                 )
             },
             bars = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(BAR_GAP)) {
-                    val firstEmpty = list.indexOfFirst { it.text.isBlank() }
-                    list.forEachIndexed { i, item ->
+                    val firstEmpty = texts.indexOfFirst { it.isBlank() }
+                    texts.forEachIndexed { i, text ->
                         ItemRow(
                             vm = vm,
                             i = i,
-                            text = item.text,
-                            done = item.done,
-                            written = j.allWritten(list),
+                            text = text,
+                            done = dones[i],
+                            written = written,
                             running = running,
                             progress = if (running == i) progress else 0f,
                             empty = i == firstEmpty,
@@ -788,7 +794,7 @@ private fun HowStep(i: Int) {
         "2 · Choose" to "Each morning, touch the stone and write $THINGS simple things to do today.",
         "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
-        "4 · Complete" to "When all $THINGS are done, the stone fills with light. After $DAYS days, you'll see your whole journey.",
+        "4 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
     ).drop(i).take(1).forEach { (head, body) ->
         LightText(text = head, variant = LightTextVariant.Subheading, modifier = Modifier.padding(top = 14.dp))
         LightText(text = body, variant = LightTextVariant.Copy, color = infoGrey(), modifier = Modifier.padding(top = 3.dp))
