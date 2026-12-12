@@ -186,8 +186,10 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                 if (!j.closed) {
                     // how it works: a plain question mark in the bottom-left corner; white until the pages have been seen once
                     val fresh = j.start == null && !j.seenHow
-                    // a tap opens the pages; holding it for 15 seconds opens the test menu
+                    // a tap opens the pages; 5 quick taps, or holding it for 15 seconds, opens the test menu
                     val qScope = rememberCoroutineScope()
+                    var qTaps by remember { mutableStateOf(0) }
+                    var qOpen by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
                     Box(
                         Modifier
                             .align(Alignment.BottomStart)
@@ -202,7 +204,21 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                                     }
                                     val up = tryAwaitRelease()
                                     job.cancel()
-                                    if (up && !opened) viewModel.openHowTo()
+                                    if (up && !opened) {
+                                        // wait a moment before opening the pages, in case more taps follow
+                                        qOpen?.cancel()
+                                        qTaps += 1
+                                        if (qTaps >= TEST_TAPS) {
+                                            qTaps = 0
+                                            viewModel.openTestMenu()
+                                        } else {
+                                            qOpen = qScope.launch {
+                                                delay(350)
+                                                qTaps = 0
+                                                viewModel.openHowTo()
+                                            }
+                                        }
+                                    }
                                 })
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp),
