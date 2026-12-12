@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
@@ -106,7 +107,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.21"
+private const val APP_VERSION = "0.22"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -276,16 +277,22 @@ private fun Layout(
     bars: @Composable () -> Unit,
     place: Float = 1f,
     rest: Float = 1f,
+    up: Float = 0f,
+    shadow: Float = 1f,
+    onBars: (Rect) -> Unit = {},
 ) {
     val grey = LightThemeTokens.colors.contentSecondary
     var screen by remember { mutableStateOf(Offset.Zero) }
     var slot by remember { mutableStateOf(Offset.Zero) }
+    var top by remember { mutableStateOf(0f) }
+    var barsTop by remember { mutableStateOf(0f) }
     Box(
         Modifier
             .fillMaxSize()
             .onGloballyPositioned { c ->
                 val p = c.positionInRoot()
                 screen = Offset(p.x + c.size.width / 2f, p.y + c.size.height / 2f)
+                top = p.y
             },
     ) {
         Column(
@@ -303,27 +310,41 @@ private fun Layout(
                             slot = Offset(p.x + c.size.width / 2f, p.y + c.size.height / 2f)
                         }
                         .graphicsLayer {
+                            // away from its slot, the stone rests in the middle of the screen (larger), or, with
+                            // [up], in the middle of the space above the list
                             val away = 1f - place
+                            val ty = screen.y + ((top + barsTop) / 2f - screen.y) * up
                             translationX = (screen.x - slot.x) * away
-                            translationY = (screen.y - slot.y) * away
-                            scaleX = 1f + 0.8f * away
-                            scaleY = 1f + 0.8f * away
+                            translationY = (ty - slot.y) * away
+                            val k = 1f + (0.8f - 0.3f * up) * away
+                            scaleX = k
+                            scaleY = k
                         },
                 ) { stone() }
                 Spacer(Modifier.width(10.dp))
                 days()
             }
-            Box(Modifier.fillMaxWidth().padding(horizontal = BAR_SIDE).alpha(rest)) { bars() }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = BAR_SIDE)
+                    .onGloballyPositioned { c ->
+                        val p = c.positionInRoot()
+                        barsTop = p.y
+                        onBars(Rect(p.x, p.y, p.x + c.size.width, p.y + c.size.height))
+                    }
+                    .alpha(rest),
+            ) { bars() }
         }
         // a faint shadow beneath the stone while it rests in the middle: a quiet sign that it can be touched
-        if (place < 1f) {
+        if (place < 1f && shadow > 0f) {
             Canvas(
                 Modifier
                     .align(Alignment.Center)
                     .offset(y = 84.dp)
                     .width(78.dp)
                     .height(14.dp)
-                    .alpha(1f - place),
+                    .alpha((1f - place) * (1f - up) * shadow),
             ) {
                 drawOval(
                     brush = androidx.compose.ui.graphics.Brush.radialGradient(
@@ -442,6 +463,8 @@ private fun EmptyBars(alpha: Float) {
 
 /* ---------------- the day ---------------- */
 
+private enum class Mode { EMPTY, DRAFT, PLACED, DONE }
+
 @Composable
 private fun DayView(vm: ListViewModel, version: Int) {
     val j = vm.journal
@@ -455,44 +478,101 @@ private fun DayView(vm: ListViewModel, version: Int) {
     // anywhere fills the stone's 3 lines, one at a time, and sets them (the first time, it begins the journey).
     // Then the stone moves up, the days appear beside it, then the day's 5. Once set, each time the tool opens
     // the stone rests in the middle a moment, then glides to its place.
-    val placed = j.start != null && j.setToday()
+    // The day's moments: before the list is written the stone rests in the middle; once the 5 are written (not yet
+    // set) it rises above them, the list dashed, each line still open to rewriting; held, the list is set (placed)
+    // and the stone moves to its place beside the days; when the fifth is done, the list fades and the stone
+    // returns to the middle, the 21 days beneath it.
+    val mode = when {
+        j.start == null || j.closed -> Mode.EMPTY
+        complete -> Mode.DONE
+        j.setToday() -> Mode.PLACED
+        j.allWritten(list) -> Mode.DRAFT
+        else -> Mode.EMPTY
+    }
+    val placed = mode == Mode.PLACED
     val shown = placed && vm.introShown
     val place = remember { Animatable(if (shown) 1f else 0f) }
+    val up = remember { Animatable(if (mode == Mode.DRAFT) 1f else 0f) }
     val wave = remember { Animatable(if (shown) DAYS + WAVE else 0f) }
-    val barsIn = remember { Animatable(if (shown) 1f else 0f) }
+    val barsIn = remember { Animatable(if (shown || mode == Mode.DRAFT) 1f else 0f) }
+    val grid = remember { Animatable(if (mode == Mode.DONE) DAYS + WAVE else 0f) }
     val lineHold = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    var lastMode by remember { mutableStateOf<Mode?>(null) }
 
     // the journey's opening, its own moment: before a journey, a long hold anywhere fills the 3 lines slowly;
     // then the 21 days come up beneath the stone in a slow wave, day 1 opens white, and they fade, leaving
     // the stone in the middle for the first day
-    val noJourney = j.start == null
     val ceremonyWave = remember { Animatable(0f) }
     val ceremony = remember { Animatable(0f) }
     val firstDay = remember { Animatable(0f) }
     var opening by remember { mutableStateOf(false) }
-    LaunchedEffect(placed) {
-        if (placed) {
-            if (place.value < 1f) {
-                if (!vm.introShown) delay(600)
-                place.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+    LaunchedEffect(mode) {
+        val from = lastMode
+        lastMode = mode
+        when (mode) {
+            Mode.PLACED -> {
+                if (place.value < 1f) {
+                    if (!vm.introShown) delay(600)
+                    place.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+                }
+                vm.introShown = true
+                up.snapTo(0f)
+                if (wave.value < DAYS + WAVE) wave.animateTo(DAYS + WAVE, tween(1800, easing = LinearEasing))
+                if (barsIn.value < 1f) barsIn.animateTo(1f, tween(900))
+                lineHold.snapTo(0f)
             }
-            vm.introShown = true
-            if (wave.value < DAYS + WAVE) wave.animateTo(DAYS + WAVE, tween(1800, easing = LinearEasing))
-            if (barsIn.value < 1f) barsIn.animateTo(1f, tween(900))
-            lineHold.snapTo(0f)
-        } else {
-            vm.introShown = true
-            place.snapTo(0f)
-            wave.snapTo(0f)
-            barsIn.snapTo(0f)
+            Mode.DRAFT -> {
+                vm.introShown = true
+                place.snapTo(0f)
+                wave.snapTo(0f)
+                grid.snapTo(0f)
+                if (from == null) {
+                    up.snapTo(1f)
+                    barsIn.snapTo(1f)
+                } else {
+                    launch { up.animateTo(1f, tween(1100, easing = FastOutSlowInEasing)) }
+                    delay(500)
+                    barsIn.animateTo(1f, tween(900))
+                }
+            }
+            Mode.DONE -> {
+                vm.introShown = true
+                up.snapTo(0f)
+                lineHold.snapTo(0f)
+                if (from == Mode.PLACED) {
+                    // the list fades, the stone glides back to the middle, then the 21 days come up beneath it
+                    launch { wave.animateTo(0f, tween(900)) }
+                    barsIn.animateTo(0f, tween(900))
+                    place.animateTo(0f, tween(1100, easing = FastOutSlowInEasing))
+                    grid.animateTo(DAYS + WAVE, tween(2400, easing = LinearEasing))
+                } else {
+                    place.snapTo(0f)
+                    wave.snapTo(0f)
+                    barsIn.snapTo(0f)
+                    grid.snapTo(DAYS + WAVE)
+                }
+            }
+            Mode.EMPTY -> {
+                vm.introShown = true
+                place.snapTo(0f)
+                wave.snapTo(0f)
+                grid.snapTo(0f)
+                if (from == Mode.DRAFT) {
+                    launch { barsIn.animateTo(0f, tween(500)) }
+                    up.animateTo(0f, tween(900, easing = FastOutSlowInEasing))
+                } else {
+                    barsIn.snapTo(0f)
+                    up.snapTo(0f)
+                }
+            }
         }
     }
 
     // if the hold came first and the writing was closed before the 5 were written, the lines go grey again
     val editing by vm.editing.collectAsState()
-    LaunchedEffect(editing, placed) {
-        if (editing == null && !placed && !opening && lineHold.value > 0f && !lineHold.isRunning) lineHold.animateTo(0f, tween(400))
+    LaunchedEffect(editing, mode) {
+        if (editing == null && (mode == Mode.EMPTY || mode == Mode.DRAFT) && !opening && lineHold.value > 0f && !lineHold.isRunning) lineHold.animateTo(0f, tween(400))
     }
 
     // when the fifth is done, today's dot fills in. The stone stays as it is: it's the symbol, not a meter.
@@ -522,12 +602,15 @@ private fun DayView(vm: ListViewModel, version: Int) {
     }
     val progress = j.run?.let { ((now - it.startMs).toFloat() / vm.timerMillis).coerceIn(0f, 1f) } ?: 0f
 
+    var boxAt by remember { mutableStateOf(Offset.Zero) }
+    var barsRect by remember { mutableStateOf<Rect?>(null) }
     Box(
         Modifier
             .fillMaxSize()
+            .onGloballyPositioned { boxAt = it.positionInRoot() }
             .then(if (running != null) Modifier.keepScreenOn() else Modifier)
             .then(
-                if (placed) Modifier else Modifier.pointerInput(version) {
+                if (mode == Mode.PLACED || mode == Mode.DONE) Modifier else Modifier.pointerInput(version, mode) {
                     detectTapGestures(onPress = {
                         val pressed = System.currentTimeMillis()
                         var fired = false
@@ -569,7 +652,19 @@ private fun DayView(vm: ListViewModel, version: Int) {
                         if (!fired) {
                             job?.cancel()
                             if (job != null) scope.launch { lineHold.animateTo(0f, tween(400)) }
-                            if (up && System.currentTimeMillis() - pressed < TAP_MS) vm.edit(0)
+                            if (up && System.currentTimeMillis() - pressed < TAP_MS) {
+                                if (mode == Mode.DRAFT) {
+                                    // a tap on a written line rewrites it; a tap elsewhere does nothing
+                                    val at = Offset(boxAt.x + it.x, boxAt.y + it.y)
+                                    val r = barsRect
+                                    if (r != null && r.contains(at)) {
+                                        val row = ((at.y - r.top) / (BAR_H + BAR_GAP).toPx()).toInt()
+                                        if (row in 0 until THINGS) vm.edit(row)
+                                    }
+                                } else {
+                                    vm.edit(0)
+                                }
+                            }
                         }
                     })
                 },
@@ -577,7 +672,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
     ) {
         Layout(
             stone = {
-                Stone(windowWhite = false, lines = lineHold.value, linesLit = placed, modifier = Modifier.padding(12.dp))
+                Stone(windowWhite = false, lines = lineHold.value, linesLit = mode == Mode.PLACED || mode == Mode.DONE, modifier = Modifier.padding(12.dp))
             },
             days = {
                 DaysRow(
@@ -596,7 +691,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
                             text = text,
                             done = dones[i],
                             written = written,
-                            draft = false,
+                            draft = mode == Mode.DRAFT,
                             setHold = lineHold,
                             running = running,
                             progress = if (running == i) progress else 0f,
@@ -607,7 +702,20 @@ private fun DayView(vm: ListViewModel, version: Int) {
             },
             place = place.value,
             rest = barsIn.value,
+            up = up.value,
+            shadow = if (mode == Mode.EMPTY) 1f else 0f,
+            onBars = { barsRect = it },
         )
+        // the day done: the 21 days beneath the stone in the middle, today's filled
+        if (grid.value > 0f) {
+            DaysRow(
+                complete = completes,
+                today = today,
+                alphas = List(DAYS) { waveAt(grid.value, it) },
+                todayFill = todayFill.value,
+                modifier = Modifier.align(Alignment.Center).offset(y = 118.dp),
+            )
+        }
         // the opening's 21 days, beneath the stone in the middle
         if (ceremony.value > 0f) {
             DaysRow(
@@ -658,27 +766,12 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
             .fillMaxWidth()
             .height(BAR_H)
             .alpha(if (running != null && running != i) 0.35f else 1f)
-            .pointerInput(written, done, running, text, draft) {
+            .then(if (draft) Modifier else Modifier.pointerInput(written, done, running, text) {
+                // a written list that isn't set yet is touched through the screen behind it: a tap rewrites a
+                // line, a hold anywhere sets all 5
                 detectTapGestures(onPress = {
                     val pressed = System.currentTimeMillis()
                     var fired = false
-                    // a written list that isn't set yet: holding any bar sets all 5, their outlines drawing together
-                    if (draft && vm.canSet()) {
-                        val job = scope.launch {
-                            setHold.snapTo(0f)
-                            setHold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
-                            fired = true
-                            vm.setList()
-                            setHold.snapTo(0f)
-                        }
-                        val up = tryAwaitRelease()
-                        if (!fired) {
-                            job.cancel()
-                            scope.launch { setHold.animateTo(0f, tween(300)) }
-                            if (up && System.currentTimeMillis() - pressed < TAP_MS) vm.edit(i)
-                        }
-                        return@detectTapGestures
-                    }
                     val job = if (vm.canHold(i)) scope.launch {
                         hold.snapTo(0f)
                         hold.animateTo(1f, tween(HOLD_MS, easing = LinearEasing))
@@ -695,7 +788,7 @@ private fun ItemRow(vm: ListViewModel, i: Int, text: String, done: Boolean, writ
                         }
                     }
                 })
-            }
+            })
             .drawBehind {
                 // the fill: dark grey, rising from the left
                 if (filled > 0f) drawRoundRect(FILL, size = Size(size.width * filled, size.height), cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()))
@@ -801,7 +894,8 @@ private fun WriteView(vm: ListViewModel, vib: LightVibrator, index: Int) {
             callback.updateCapsMode()
         }
     }
-    val last = vm.journal.todayList().count { it.text.isBlank() } <= 1 && vm.journal.todayList()[index].text.isBlank()
+    val now = vm.journal.todayList()
+    val last = vm.journal.allWritten(now) || (now.count { it.text.isBlank() } <= 1 && now[index].text.isBlank())
 
     Column(
         Modifier
@@ -810,7 +904,7 @@ private fun WriteView(vm: ListViewModel, vib: LightVibrator, index: Int) {
             .pointerInput(Unit) { detectTapGestures { } },
     ) {
         LightTopBar(
-            leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = { vm.writeDone(null) }),
+            leftButton = LightBarButton.LightIcon(icon = LightIcons.BACK, onClick = { vm.writeBack(state.text.toString()) }),
             center = LightTopBarCenter.Text("${index + 1} of $THINGS"),
             modifier = Modifier.padding(bottom = 1f.gridUnitsAsDp()),
         )

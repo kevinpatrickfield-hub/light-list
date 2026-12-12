@@ -124,20 +124,17 @@ class ListViewModel(
         _editing.value = if (journal.allWritten(list)) i else list.indexOfFirst { it.text.isBlank() }.takeIf { it >= 0 } ?: i
     }
 
-    /** The editor closes: [text] is null when cancelled. A kept line moves on to the next empty one. */
-    fun writeDone(text: String?) {
+    /**
+     * NEXT or DONE on a line. A blank line doesn't close the writing: it waits for the words. A kept line moves on
+     * to the next empty one; a line rewritten in a whole list (before it's set) goes back to the list.
+     */
+    fun writeDone(text: String) {
         val i = _editing.value ?: return
-        if (text == null || text.isBlank()) {
-            _editing.value = null
-            beginAfterWriting = false
-            _version.value += 1
-            return
-        }
+        if (text.isBlank()) return
         val list = journal.editToday()
-        // a list already whole is being read through again before it's set: NEXT goes on to the following line
         val wasWhole = journal.allWritten(list)
         list[i].text = text.trim().replace('\n', ' ').take(ITEM_MAX)
-        val next = if (wasWhole) (if (i + 1 < THINGS) i + 1 else -1) else list.indexOfFirst { it.text.isBlank() }
+        val next = if (wasWhole) -1 else list.indexOfFirst { it.text.isBlank() }
         _editing.value = if (next >= 0) next else null
         if (next < 0) vibrator.vibrate(120.milliseconds)
         changed()
@@ -145,6 +142,27 @@ class ListViewModel(
             beginAfterWriting = false
             setList()
         }
+    }
+
+    /** Back: on the first pass it steps back a line, keeping what's written; from line 1, or once all 5 are written, it closes. */
+    fun writeBack(current: String) {
+        val i = _editing.value ?: return
+        val list = journal.todayList()
+        if (!journal.allWritten(list) && i > 0) {
+            if (current.isNotBlank()) {
+                journal.editToday()[i].text = current.trim().replace('\n', ' ').take(ITEM_MAX)
+                changed()
+            }
+            _editing.value = i - 1
+            return
+        }
+        closeWriter()
+    }
+
+    private fun closeWriter() {
+        _editing.value = null
+        beginAfterWriting = false
+        _version.value += 1
     }
 
     /** Holding the stone sets the written list: from now on it can be started, and not changed. */
@@ -332,7 +350,7 @@ class ListViewModel(
     }
 
     override fun onBackPressed(): Boolean {
-        if (_editing.value != null) { _editing.value = null; return true }
+        if (_editing.value != null) { closeWriter(); return true }
         if (_howTo.value) { closeHowTo(); return true }
         if (_testMenu.value) { _testMenu.value = false; return true }
         return false
