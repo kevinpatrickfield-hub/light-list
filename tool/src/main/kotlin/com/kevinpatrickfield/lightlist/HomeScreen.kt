@@ -106,7 +106,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.20"
+private const val APP_VERSION = "0.21"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -462,6 +462,15 @@ private fun DayView(vm: ListViewModel, version: Int) {
     val barsIn = remember { Animatable(if (shown) 1f else 0f) }
     val lineHold = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+
+    // the journey's opening, its own moment: before a journey, a long hold anywhere fills the 3 lines slowly;
+    // then the 21 days come up beneath the stone in a slow wave, day 1 opens white, and they fade, leaving
+    // the stone in the middle for the first day
+    val noJourney = j.start == null
+    val ceremonyWave = remember { Animatable(0f) }
+    val ceremony = remember { Animatable(0f) }
+    val firstDay = remember { Animatable(0f) }
+    var opening by remember { mutableStateOf(false) }
     LaunchedEffect(placed) {
         if (placed) {
             if (place.value < 1f) {
@@ -483,7 +492,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
     // if the hold came first and the writing was closed before the 5 were written, the lines go grey again
     val editing by vm.editing.collectAsState()
     LaunchedEffect(editing, placed) {
-        if (editing == null && !placed && lineHold.value > 0f && !lineHold.isRunning) lineHold.animateTo(0f, tween(400))
+        if (editing == null && !placed && !opening && lineHold.value > 0f && !lineHold.isRunning) lineHold.animateTo(0f, tween(400))
     }
 
     // when the fifth is done, today's dot fills in. The stone stays as it is: it's the symbol, not a meter.
@@ -522,6 +531,34 @@ private fun DayView(vm: ListViewModel, version: Int) {
                     detectTapGestures(onPress = {
                         val pressed = System.currentTimeMillis()
                         var fired = false
+                        if (opening) return@detectTapGestures
+                        if (vm.canBeginJourney()) {
+                            val job = scope.launch {
+                                lineHold.snapTo(0f)
+                                lineHold.animateTo(1f, tween(BEGIN_HOLD_MS, easing = LinearEasing))
+                                fired = true
+                                opening = true
+                                // runs on its own, so letting go doesn't stop it
+                                scope.launch {
+                                    ceremony.snapTo(1f)
+                                    ceremonyWave.snapTo(0f)
+                                    firstDay.snapTo(0f)
+                                    ceremonyWave.animateTo(DAYS + WAVE, tween(4200, easing = LinearEasing))
+                                    firstDay.animateTo(1f, tween(900))
+                                    delay(1400)
+                                    vm.beginJourney()
+                                    launch { lineHold.animateTo(0f, tween(1400)) }
+                                    ceremony.animateTo(0f, tween(1400))
+                                    opening = false
+                                }
+                            }
+                            val up = tryAwaitRelease()
+                            if (!fired) {
+                                job.cancel()
+                                scope.launch { lineHold.animateTo(0f, tween(400)) }
+                            }
+                            return@detectTapGestures
+                        }
                         val job = if (vm.canBegin()) scope.launch {
                             lineHold.snapTo(0f)
                             lineHold.animateTo(1f, tween(LINES_MS, easing = LinearEasing))
@@ -571,6 +608,16 @@ private fun DayView(vm: ListViewModel, version: Int) {
             place = place.value,
             rest = barsIn.value,
         )
+        // the opening's 21 days, beneath the stone in the middle
+        if (ceremony.value > 0f) {
+            DaysRow(
+                complete = List(DAYS) { false },
+                today = -1,
+                alphas = List(DAYS) { waveAt(ceremonyWave.value, it) * ceremony.value },
+                whiteFirst = firstDay.value,
+                modifier = Modifier.align(Alignment.Center).offset(y = 118.dp),
+            )
+        }
         if (vm.shortTimers) {
             LightText(
                 text = "short timers",
@@ -817,9 +864,9 @@ private fun WriteView(vm: ListViewModel, vib: LightVibrator, index: Int) {
 @Composable
 private fun HowView(vm: ListViewModel) {
     val c = LightThemeTokens.colors
-    // pages: how this works (4, one step each) | why this (2). The Light screen is about 360 x 413 dp,
+    // pages: how this works (5, one step each) | why this (2). The Light screen is about 360 x 413 dp,
     // so each page holds only what fits, with no scrolling
-    val pageTabs = listOf(0, 0, 0, 0, 1, 1)
+    val pageTabs = listOf(0, 0, 0, 0, 0, 1, 1)
     var page by remember { mutableStateOf(0) }
     val tab = pageTabs[page]
     Column(
@@ -866,8 +913,8 @@ private fun HowView(vm: ListViewModel) {
                 verticalArrangement = Arrangement.Center,
             ) {
                 when (page) {
-                    0, 1, 2, 3 -> HowStep(page)
-                    4 -> WhyThis(0)
+                    0, 1, 2, 3, 4 -> HowStep(page)
+                    5 -> WhyThis(0)
                     else -> WhyThis(1)
                 }
             }
@@ -907,11 +954,12 @@ private fun HowView(vm: ListViewModel) {
 @Composable
 private fun HowStep(i: Int) {
     listOf(
-        "1 · Choose" to "Each morning, touch the screen and write $THINGS simple things to do today.",
-        "2 · Begin" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set.",
-        "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
+        "1 · Begin" to "Press and hold the screen to start a $DAYS-day journey.",
+        "2 · Choose" to "Each morning, touch the screen and write $THINGS simple things to do today.",
+        "3 · Set" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set.",
+        "4 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
-        "4 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
+        "5 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
     ).drop(i).take(1).forEach { (head, body) ->
         LightText(text = head, variant = LightTextVariant.Subheading, modifier = Modifier.padding(top = 14.dp))
         LightText(text = body, variant = LightTextVariant.Copy, color = infoGrey(), modifier = Modifier.padding(top = 3.dp))

@@ -109,7 +109,7 @@ class ListViewModel(
      * Nothing waits on the "?" pages: the white "?" only invites.
      */
     private fun canWrite() = !journal.closed && !journal.setToday() &&
-        (journal.start == null || active())
+        active()
 
     /** The stone glides from the centre to its place once each time the tool opens. */
     var introShown = false
@@ -152,6 +152,9 @@ class ListViewModel(
 
     /** A hold anywhere can begin the day whenever the list can still be written: it needn't be written yet. */
     fun canBegin(): Boolean = canWrite()
+
+    /** Before a journey, a long hold anywhere begins it: its own moment, before the first day. */
+    fun canBeginJourney(): Boolean = journal.start == null && !journal.closed
 
     /** set when the hold came before the writing: the day begins as soon as the fifth line is written */
     private var beginAfterWriting = false
