@@ -101,7 +101,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.11"
+private const val APP_VERSION = "0.12"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -115,8 +115,9 @@ private const val TAP_MS = 400L
 /** the hold that begins another journey from the report */
 private const val AGAIN_HOLD_MS = 3000
 
-/** the hidden test menu opens by holding the "?" this long */
+/** the hidden test menu opens by holding the "?" this long, or by tapping the version on the "?" pages 5 times */
 private const val TEST_HOLD_MS = 15_000L
+private const val TEST_TAPS = 5
 
 /** how many dots wide the opening's wave of light is */
 private const val WAVE = 3.2f
@@ -128,21 +129,22 @@ private fun waveAt(front: Float, i: Int): Float {
 }
 
 /** the day dots: their size and the space between their centres; 14 days sit in 2 rows of 7 */
-private val DOT = 21.dp
-private val DOT_STEP = 34.dp
+private val DOT = 17.dp
+private val DOT_STEP = 28.dp
 private val PER_ROW = if (DAYS % 7 == 0) 7 else DAYS
 private val DAY_ROWS = (DAYS + PER_ROW - 1) / PER_ROW
 
-/** the bars: their height and the space between them */
-private val BAR_H = 36.dp
-private val BAR_GAP = 5.dp
+/** the bars: their height, the space between them, and their margin from the screen's sides */
+private val BAR_H = 28.dp
+private val BAR_GAP = 7.dp
+private val BAR_SIDE = 30.dp
 
 /** room kept at the bottom for the "?" and the name */
 private val CORNERS = 44.dp
 
 /** the dark grey a bar fills with as it's done: softer on the eyes than white */
-private val FILL = Color(0xFF3A3937)
-private val DONE_WORDS = Color(0xFF9A9793)
+private val FILL = Color(0xFF262524)
+private val DONE_WORDS = Color(0xFF8A8784)
 
 @InitialScreen
 class HomeScreen(sealedActivity: SealedLightActivity) :
@@ -251,7 +253,7 @@ private fun Layout(stone: @Composable () -> Unit, days: @Composable () -> Unit, 
     ) {
         stone()
         days()
-        Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) { bars() }
+        Box(Modifier.fillMaxWidth().padding(horizontal = BAR_SIDE)) { bars() }
     }
 }
 
@@ -580,7 +582,7 @@ private fun Words(text: String, color: Color) {
         if (text.isNotBlank()) {
             LightText(
                 text = text,
-                variant = LightTextVariant.Paragraph,
+                variant = LightTextVariant.Detail,
                 color = color,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -758,13 +760,23 @@ private fun HowView(vm: ListViewModel) {
                 Box(Modifier.size(6.dp).background(if (i == page) c.content else c.contentSecondary.copy(alpha = 0.4f), RoundedCornerShape(3.dp)))
             }
         }
+        // tapping the version 5 times opens the test settings
+        var taps by remember { mutableStateOf(0) }
+        var lastTap by remember { mutableStateOf(0L) }
         LightText(
             text = "v$APP_VERSION",
             variant = LightTextVariant.Micro,
             lighten = true,
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
-                .padding(top = 6.dp, bottom = 14.dp),
+                .padding(top = 2.dp, bottom = 8.dp)
+                .lightClickable(hapticsEnabled = false) {
+                    val now = System.currentTimeMillis()
+                    taps = if (now - lastTap < 1500L) taps + 1 else 1
+                    lastTap = now
+                    if (taps >= TEST_TAPS) { taps = 0; vm.closeHowTo(); vm.openTestMenu() }
+                }
+                .padding(horizontal = 24.dp, vertical = 6.dp),
         )
     }
 }
