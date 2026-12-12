@@ -908,7 +908,7 @@ private fun HowView(vm: ListViewModel) {
 private fun HowStep(i: Int) {
     listOf(
         "1 · Choose" to "Each morning, touch the screen and write $THINGS simple things to do today.",
-        "2 · Begin" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set. (You can also hold first, then write.)",
+        "2 · Begin" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set.",
         "3 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
         "4 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
