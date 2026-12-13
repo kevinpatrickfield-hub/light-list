@@ -107,7 +107,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.27"
+private const val APP_VERSION = "0.28"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -493,13 +493,15 @@ private fun DayView(vm: ListViewModel, version: Int) {
         j.allWritten(list) -> Mode.DRAFT
         else -> Mode.EMPTY
     }
-    val atTop = mode == Mode.EMPTY || mode == Mode.DRAFT || mode == Mode.PLACED
+    // the journey's main screen is the one the opening leaves: the stone in the middle, the 21 days beneath it
+    val atTop = mode == Mode.DRAFT || mode == Mode.PLACED
+    val gridShown = mode == Mode.EMPTY || mode == Mode.DONE
     val listShown = mode == Mode.DRAFT || mode == Mode.PLACED
     val place = remember { Animatable(if (atTop) 1f else 0f) }
     val up = remember { Animatable(0f) }
     val wave = remember { Animatable(if (atTop) DAYS + WAVE else 0f) }
     val barsIn = remember { Animatable(if (listShown) 1f else 0f) }
-    val grid = remember { Animatable(if (mode == Mode.DONE) DAYS + WAVE else 0f) }
+    val grid = remember { Animatable(if (gridShown) DAYS + WAVE else 0f) }
     val lineHold = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var lastMode by remember { mutableStateOf<Mode?>(null) }
@@ -511,6 +513,8 @@ private fun DayView(vm: ListViewModel, version: Int) {
     val ceremony = remember { Animatable(0f) }
     val firstDay = remember { Animatable(0f) }
     var opening by remember { mutableStateOf(false) }
+    // the shadow beneath the stone dissolves as soon as the opening begins
+    val shadowAlpha = animateFloatAsState(if (mode == Mode.NONE && !opening) 1f else 0f, tween(700), label = "shadow")
     LaunchedEffect(mode) {
         val from = lastMode
         lastMode = mode
@@ -518,8 +522,8 @@ private fun DayView(vm: ListViewModel, version: Int) {
         val placeTo = if (atTop) 1f else 0f
         val waveTo = if (atTop) DAYS + WAVE else 0f
         val barsTo = if (listShown) 1f else 0f
-        val gridTo = if (mode == Mode.DONE) DAYS + WAVE else 0f
-        if (from == null || mode == Mode.NONE) {
+        val gridTo = if (gridShown) DAYS + WAVE else 0f
+        if (from == null || mode == Mode.NONE || (from == Mode.NONE && mode == Mode.EMPTY)) {
             place.snapTo(placeTo); wave.snapTo(waveTo); barsIn.snapTo(barsTo); grid.snapTo(gridTo); up.snapTo(0f)
             return@LaunchedEffect
         }
@@ -529,7 +533,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
             launch { if (wave.value > waveTo) wave.animateTo(waveTo, tween(900)) }
             barsIn.animateTo(barsTo, tween(if (mode == Mode.DONE) 900 else 500))
         }
-        if (grid.value > gridTo) grid.animateTo(gridTo, tween(600))
+        if (grid.value > gridTo) grid.animateTo(0f, tween(600))
         // then the stone moves
         if (place.value != placeTo) place.animateTo(placeTo, tween(1100, easing = FastOutSlowInEasing))
         // then what arrives: the days in a wave, the list, or (a day done) the days beneath the stone
@@ -598,9 +602,10 @@ private fun DayView(vm: ListViewModel, version: Int) {
                                     ceremonyWave.animateTo(DAYS + WAVE, tween(4200, easing = LinearEasing))
                                     firstDay.animateTo(1f, tween(900))
                                     delay(1400)
+                                    // the opening's days stay as they are: this is the journey's main screen
                                     vm.beginJourney()
-                                    launch { lineHold.animateTo(0f, tween(1400)) }
-                                    ceremony.animateTo(0f, tween(1400))
+                                    lineHold.animateTo(0f, tween(1400))
+                                    ceremony.snapTo(0f)
                                     opening = false
                                 }
                             }
@@ -675,7 +680,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
             place = place.value,
             rest = barsIn.value,
             up = up.value,
-            shadow = if (mode == Mode.NONE) 1f else 0f,
+            shadow = shadowAlpha.value,
             onBars = { barsRect = it },
         )
         // the day done: the 21 days beneath the stone in the middle, today's filled
