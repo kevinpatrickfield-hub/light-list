@@ -172,7 +172,7 @@ class ListViewModel(
     fun canBegin(): Boolean = canWrite()
 
     /** Before a journey, a long hold anywhere begins it: its own moment, before the first day. */
-    fun canBeginJourney(): Boolean = journal.start == null && !journal.closed
+    fun canBeginJourney(): Boolean = journal.start == null && !journal.closed && journal.seenHow
 
     /** set when the hold came before the writing: the day begins as soon as the fifth line is written */
     private var beginAfterWriting = false
@@ -205,7 +205,7 @@ class ListViewModel(
 
     /**
      * A 3-second hold on a box, like a sit in referent: on an empty box it starts the 5 minutes (the box fills, then
-     * checks itself); on a filling box it empties it (interrupted, start again); on a checked box it unchecks it.
+     * checks itself); on a filling box it empties it (interrupted, start again). A done box stays done.
      * Only one fills at a time.
      */
     fun holdBox(i: Int) {
@@ -219,13 +219,7 @@ class ListViewModel(
                 vibrator.click()
                 changed()
             }
-            list[i].done -> {
-                list[i].done = false
-                list[i].timed = false
-                vibrator.click()
-                changed()
-            }
-            cur == null -> {
+            cur == null && !list[i].done -> {
                 val run = Run(journal.today(), i, System.currentTimeMillis())
                 journal.run = run
                 persist()
@@ -252,7 +246,7 @@ class ListViewModel(
         val list = journal.todayList()
         if (!journal.allWritten(list)) return false
         val cur = _running.value
-        return cur == i || list[i].done || cur == null
+        return cur == i || (!list[i].done && cur == null)
     }
 
     private fun startLoop(run: Run) {

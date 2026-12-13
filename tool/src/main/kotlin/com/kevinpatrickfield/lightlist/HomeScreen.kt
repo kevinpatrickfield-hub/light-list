@@ -107,13 +107,16 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.22"
+private const val APP_VERSION = "0.26"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
 
 /** the hold that sets the day: the stone's 3 lines fill one at a time */
 private const val LINES_MS = 3600
+
+/** the hold that opens the day's writing: the stone's 3 lines fill together */
+private const val OPEN_MS = 1800
 
 /** the hold on a box that starts its 5 minutes (or empties or unchecks it): the same as a sit's hold in referent */
 private const val HOLD_MS = 3000
@@ -412,7 +415,7 @@ private val STONE_W = 52.dp
  * [fill] (0..1) fills the window with light (a complete day); [hold] (0..1) draws a bold ring just inside the window.
  */
 @Composable
-private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fill: Float = 0f, hold: Float = 0f, holdAlpha: Float = 1f, lines: Float = 0f, linesLit: Boolean = false) {
+private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fill: Float = 0f, hold: Float = 0f, holdAlpha: Float = 1f, lines: Float = 0f, linesTogether: Boolean = false, linesLit: Boolean = false) {
     val c = LightThemeTokens.colors
     val base = remember { PathParser().parsePathString(STONE_PATH).toPath() }
     Canvas(modifier.width(STONE_W).height(STONE_W * 950f / 700f)) {
@@ -429,7 +432,7 @@ private fun Stone(modifier: Modifier = Modifier, windowWhite: Boolean = true, fi
         listOf(279f, 370f, 461f).forEachIndexed { n, y ->
             val x1 = 210f * k
             val x2 = 490f * k
-            val f = if (linesLit) 1f else (lines * 3f - n).coerceIn(0f, 1f)
+            val f = if (linesLit) 1f else if (linesTogether) lines else (lines * 3f - n).coerceIn(0f, 1f)
             drawLine(c.contentSecondary, Offset(x1, y * k), Offset(x2, y * k), lw, StrokeCap.Round)
             if (f > 0f) drawLine(c.content, Offset(x1, y * k), Offset(x1 + (x2 - x1) * f, y * k), lw, StrokeCap.Round)
         }
@@ -463,7 +466,7 @@ private fun EmptyBars(alpha: Float) {
 
 /* ---------------- the day ---------------- */
 
-private enum class Mode { EMPTY, DRAFT, PLACED, DONE }
+private enum class Mode { NONE, EMPTY, DRAFT, PLACED, DONE }
 
 @Composable
 private fun DayView(vm: ListViewModel, version: Int) {
@@ -474,27 +477,23 @@ private fun DayView(vm: ListViewModel, version: Int) {
     val running by vm.running.collectAsState()
     LaunchedEffect(Unit) { vm.beganShown() }
 
-    // Until the day is set, the stone rests alone in the middle. A tap anywhere writes the 5 things; a hold
-    // anywhere fills the stone's 3 lines, one at a time, and sets them (the first time, it begins the journey).
-    // Then the stone moves up, the days appear beside it, then the day's 5. Once set, each time the tool opens
-    // the stone rests in the middle a moment, then glides to its place.
-    // The day's moments: before the list is written the stone rests in the middle; once the 5 are written (not yet
-    // set) it rises above them, the list dashed, each line still open to rewriting; held, the list is set (placed)
-    // and the stone moves to its place beside the days; when the fifth is done, the list fades and the stone
-    // returns to the middle, the 21 days beneath it.
+    // The outline of operations (v0.25): before a journey the stone rests alone in the middle. Once the journey
+    // has begun, the stone sits at the top with the 21 days beside it, and stays there: a hold opens the writing,
+    // the 5 written show dashed beneath, a hold confirms them all, and they turn solid. When the fifth is done the
+    // list fades and the stone returns to the middle, the 21 days beneath it, until the next morning.
     val mode = when {
-        j.start == null || j.closed -> Mode.EMPTY
+        j.start == null || j.closed -> Mode.NONE
         complete -> Mode.DONE
         j.setToday() -> Mode.PLACED
         j.allWritten(list) -> Mode.DRAFT
         else -> Mode.EMPTY
     }
-    val placed = mode == Mode.PLACED
-    val shown = placed && vm.introShown
-    val place = remember { Animatable(if (shown) 1f else 0f) }
-    val up = remember { Animatable(if (mode == Mode.DRAFT) 1f else 0f) }
-    val wave = remember { Animatable(if (shown) DAYS + WAVE else 0f) }
-    val barsIn = remember { Animatable(if (shown || mode == Mode.DRAFT) 1f else 0f) }
+    val atTop = mode == Mode.EMPTY || mode == Mode.DRAFT || mode == Mode.PLACED
+    val listShown = mode == Mode.DRAFT || mode == Mode.PLACED
+    val place = remember { Animatable(if (atTop) 1f else 0f) }
+    val up = remember { Animatable(0f) }
+    val wave = remember { Animatable(if (atTop) DAYS + WAVE else 0f) }
+    val barsIn = remember { Animatable(if (listShown) 1f else 0f) }
     val grid = remember { Animatable(if (mode == Mode.DONE) DAYS + WAVE else 0f) }
     val lineHold = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
@@ -510,63 +509,28 @@ private fun DayView(vm: ListViewModel, version: Int) {
     LaunchedEffect(mode) {
         val from = lastMode
         lastMode = mode
-        when (mode) {
-            Mode.PLACED -> {
-                if (place.value < 1f) {
-                    if (!vm.introShown) delay(600)
-                    place.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
-                }
-                vm.introShown = true
-                up.snapTo(0f)
-                if (wave.value < DAYS + WAVE) wave.animateTo(DAYS + WAVE, tween(1800, easing = LinearEasing))
-                if (barsIn.value < 1f) barsIn.animateTo(1f, tween(900))
-                lineHold.snapTo(0f)
-            }
-            Mode.DRAFT -> {
-                vm.introShown = true
-                place.snapTo(0f)
-                wave.snapTo(0f)
-                grid.snapTo(0f)
-                if (from == null) {
-                    up.snapTo(1f)
-                    barsIn.snapTo(1f)
-                } else {
-                    launch { up.animateTo(1f, tween(1100, easing = FastOutSlowInEasing)) }
-                    delay(500)
-                    barsIn.animateTo(1f, tween(900))
-                }
-            }
-            Mode.DONE -> {
-                vm.introShown = true
-                up.snapTo(0f)
-                lineHold.snapTo(0f)
-                if (from == Mode.PLACED) {
-                    // the list fades, the stone glides back to the middle, then the 21 days come up beneath it
-                    launch { wave.animateTo(0f, tween(900)) }
-                    barsIn.animateTo(0f, tween(900))
-                    place.animateTo(0f, tween(1100, easing = FastOutSlowInEasing))
-                    grid.animateTo(DAYS + WAVE, tween(2400, easing = LinearEasing))
-                } else {
-                    place.snapTo(0f)
-                    wave.snapTo(0f)
-                    barsIn.snapTo(0f)
-                    grid.snapTo(DAYS + WAVE)
-                }
-            }
-            Mode.EMPTY -> {
-                vm.introShown = true
-                place.snapTo(0f)
-                wave.snapTo(0f)
-                grid.snapTo(0f)
-                if (from == Mode.DRAFT) {
-                    launch { barsIn.animateTo(0f, tween(500)) }
-                    up.animateTo(0f, tween(900, easing = FastOutSlowInEasing))
-                } else {
-                    barsIn.snapTo(0f)
-                    up.snapTo(0f)
-                }
-            }
+        vm.introShown = true
+        val placeTo = if (atTop) 1f else 0f
+        val waveTo = if (atTop) DAYS + WAVE else 0f
+        val barsTo = if (listShown) 1f else 0f
+        val gridTo = if (mode == Mode.DONE) DAYS + WAVE else 0f
+        if (from == null || mode == Mode.NONE) {
+            place.snapTo(placeTo); wave.snapTo(waveTo); barsIn.snapTo(barsTo); grid.snapTo(gridTo); up.snapTo(0f)
+            return@LaunchedEffect
         }
+        if (mode == Mode.PLACED || mode == Mode.DONE) lineHold.snapTo(0f)
+        // first what leaves: the list, and the days if the stone is going to the middle
+        if (barsIn.value > barsTo || wave.value > waveTo) {
+            launch { if (wave.value > waveTo) wave.animateTo(waveTo, tween(900)) }
+            barsIn.animateTo(barsTo, tween(if (mode == Mode.DONE) 900 else 500))
+        }
+        if (grid.value > gridTo) grid.animateTo(gridTo, tween(600))
+        // then the stone moves
+        if (place.value != placeTo) place.animateTo(placeTo, tween(1100, easing = FastOutSlowInEasing))
+        // then what arrives: the days in a wave, the list, or (a day done) the days beneath the stone
+        if (wave.value < waveTo) wave.animateTo(waveTo, tween(1800, easing = LinearEasing))
+        if (barsIn.value < barsTo) barsIn.animateTo(barsTo, tween(900))
+        if (grid.value < gridTo) grid.animateTo(gridTo, tween(2400, easing = LinearEasing))
     }
 
     // if the hold came first and the writing was closed before the 5 were written, the lines go grey again
@@ -610,7 +574,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
             .onGloballyPositioned { boxAt = it.positionInRoot() }
             .then(if (running != null) Modifier.keepScreenOn() else Modifier)
             .then(
-                if (mode == Mode.PLACED || mode == Mode.DONE) Modifier else Modifier.pointerInput(version, mode) {
+                if (mode == Mode.PLACED || mode == Mode.DONE) Modifier else Modifier.pointerInput(version, mode, j.seenHow) {
                     detectTapGestures(onPress = {
                         val pressed = System.currentTimeMillis()
                         var fired = false
@@ -642,11 +606,14 @@ private fun DayView(vm: ListViewModel, version: Int) {
                             }
                             return@detectTapGestures
                         }
+                        if (mode == Mode.NONE) return@detectTapGestures
+                        // before the 5 are written, a hold opens the writing (the 3 lines fill together); once
+                        // they're written, a hold confirms them all (the lines fill one at a time)
                         val job = if (vm.canBegin()) scope.launch {
                             lineHold.snapTo(0f)
-                            lineHold.animateTo(1f, tween(LINES_MS, easing = LinearEasing))
+                            lineHold.animateTo(1f, tween(if (mode == Mode.DRAFT) LINES_MS else OPEN_MS, easing = LinearEasing))
                             fired = true
-                            vm.beginDay()
+                            if (mode == Mode.DRAFT) vm.setList() else vm.edit(0)
                         } else null
                         val up = tryAwaitRelease()
                         if (!fired) {
@@ -672,7 +639,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
     ) {
         Layout(
             stone = {
-                Stone(windowWhite = false, lines = lineHold.value, linesLit = mode == Mode.PLACED || mode == Mode.DONE, modifier = Modifier.padding(12.dp))
+                Stone(windowWhite = false, lines = lineHold.value, linesTogether = mode == Mode.EMPTY, linesLit = mode == Mode.PLACED || mode == Mode.DONE, modifier = Modifier.padding(12.dp))
             },
             days = {
                 DaysRow(
@@ -703,7 +670,7 @@ private fun DayView(vm: ListViewModel, version: Int) {
             place = place.value,
             rest = barsIn.value,
             up = up.value,
-            shadow = if (mode == Mode.EMPTY) 1f else 0f,
+            shadow = if (mode == Mode.NONE) 1f else 0f,
             onBars = { barsRect = it },
         )
         // the day done: the 21 days beneath the stone in the middle, today's filled
@@ -1049,8 +1016,8 @@ private fun HowView(vm: ListViewModel) {
 private fun HowStep(i: Int) {
     listOf(
         "1 · Begin" to "Press and hold the screen to start a $DAYS-day journey.",
-        "2 · Choose" to "Each morning, touch the screen and write $THINGS simple things to do today.",
-        "3 · Set" to "Press and hold the screen. As the stone's 3 lines fill, the day begins, and the list is set.",
+        "2 · Choose" to "Each morning, press and hold the screen, and write $THINGS simple things to do today.",
+        "3 · Set" to "Look them over and change any you like. Then press and hold the screen: as the stone's 3 lines fill, the list is set for the day.",
         "4 · Start" to "Press and hold one, and start. It fills over 5 minutes, then beeps and greys out, " +
             "finished or not. Tap it to finish sooner; hold it to start over.",
         "5 · Complete" to "When all $THINGS are done, the day fills in. After $DAYS days, you'll see your whole journey.",
