@@ -107,7 +107,7 @@ import java.io.File
 import java.time.format.DateTimeFormatter
 
 /** Shown on the "?" pages and in the test settings. Keep in step with versionName in lighttool.toml. */
-private const val APP_VERSION = "0.26"
+private const val APP_VERSION = "0.27"
 
 /** the hold that begins a journey: one slow circle, so it's clear that completing it starts something */
 private const val BEGIN_HOLD_MS = 6000
@@ -130,6 +130,9 @@ private const val AGAIN_HOLD_MS = 3000
 /** the hidden test menu opens by holding the "?" this long, or by tapping the version on the "?" pages 5 times */
 private const val TEST_HOLD_MS = 15_000L
 private const val TEST_TAPS = 5
+
+/** the longest pause between the quick taps on the "?"; after it, a single tap opens the pages */
+private const val TAP_GAP_MS = 650L
 
 /** how many dots wide the opening's wave of light is */
 private const val WAVE = 3.2f
@@ -218,8 +221,10 @@ class HomeScreen(sealedActivity: SealedLightActivity) :
                                             qTaps = 0
                                             viewModel.openTestMenu()
                                         } else {
+                                            // the Light's screen is slower to register taps than a phone's: allow a
+                                            // generous gap between them before the pages open
                                             qOpen = qScope.launch {
-                                                delay(350)
+                                                delay(TAP_GAP_MS)
                                                 qTaps = 0
                                                 viewModel.openHowTo()
                                             }
